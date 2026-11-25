@@ -1,0 +1,15 @@
+{
+  "name": "agent-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.17.4",
+    "@getpaseo/plugin": "0.17.4",
+    "@types/node": "^22",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}
