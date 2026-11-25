@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["index.server.ts", "index.client.tsx", "server/**/*.ts", "shared/**/*.ts"]
+  "include": ["index.server.ts", "index.client.tsx", "server/**/*.ts", "shared/**/*.ts", "client/**/*.ts", "client/**/*.tsx"]
 }

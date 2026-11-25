@@ -1,18 +1,14 @@
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
-import { a2uiLooseSchema, a2uiStrictSchema, exampleInput, isA2uiRenderTool } from "./shared/a2ui.ts";
+import { a2uiLooseSchema, a2uiStrictSchema, exampleInput } from "./shared/a2ui.ts";
 import { instructions, catalog } from "./server/instructions.ts";
-import { validate, schemaErrors, type Surface } from "./server/validate.ts";
+import { validate, schemaErrors } from "./server/validate.ts";
 
-function resultText(output: unknown): unknown {
-  if (!output || typeof output !== "object") return output;
-  if ("isError" in output && output.isError) return;
-  if ("output" in output) return output.output;
-  if ("content" in output && Array.isArray(output.content) && output.content.length === 1 && output.content[0]?.type === "text") {
-    return output.content[0].text;
-  }
-}
+import { readTimeline, successfulCalls, type Surface } from "./shared/timeline.ts";
+import { replyRpc } from "./shared/rpc.ts";
+import { createReplyHandler } from "./server/reply.ts";
 
 export default function contribute(server: PluginServerContext) {
+  server.handle(replyRpc, createReplyHandler());
   const tool = defineAgentTool({
     name: "a2ui_render",
     description: "자유 조립 UI를 표시한다.\n" + catalog + "\n" + JSON.stringify(exampleInput),
@@ -26,27 +22,10 @@ export default function contribute(server: PluginServerContext) {
       const known = new Map<string, Surface | null>();
       try {
         const timeline = paseo.agents.ref(agent.id).timeline;
-        let page = await timeline.refetch({ direction: "tail", limit: 500 });
-        if (page.error) throw new Error(page.error);
-        const entries = [...page.entries];
-        const cursors = new Set<string>();
-        while (page.hasOlder) {
-          if (!page.startCursor) throw new Error("이전 페이지 커서가 없다");
-          const key = JSON.stringify(page.startCursor);
-          if (cursors.has(key)) throw new Error("반복된 기록 커서");
-          cursors.add(key);
-          page = await timeline.refetch({ direction: "before", cursor: page.startCursor, limit: 500 });
-          if (page.error) throw new Error(page.error);
-          entries.push(...page.entries);
-        }
+        const entries = await readTimeline(timeline);
         entries.sort((a, b) => a.seqStart - b.seqStart);
-        const calls = new Set<string>();
-        for (const entry of entries) {
-          const item = entry.item;
-          if (item.type !== "tool_call" || item.status !== "completed" || item.error || !isA2uiRenderTool(item.name) || item.detail.type !== "unknown" || calls.has(item.callId)) continue;
-          if (resultText(item.detail.output) !== "UI를 표시했다.") continue;
-          calls.add(item.callId);
-          const recorded = a2uiStrictSchema.safeParse(item.detail.input);
+        for (const { call } of successfulCalls(entries)) {
+          const recorded = a2uiStrictSchema.safeParse(call.input);
           if (!recorded.success) throw new Error("성공 기록의 입력을 읽을 수 없다");
           const result = validate(recorded.data, known);
           if (result.errors.length) throw new Error(result.errors.join("; "));

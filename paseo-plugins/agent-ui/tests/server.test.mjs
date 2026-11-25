@@ -20,7 +20,7 @@ function fixture() {
 }
 function setup(pages = [{entries:[],hasOlder:false}]) {
   let open, removed=false;
-  const cleanup=contribute({addHook(name,fn){ assert.equal(name,"agent.open.before"); open=fn; return ()=>{removed=true}; }});
+  const cleanup=contribute({handle(){},addHook(name,fn){ assert.equal(name,"agent.open.before"); open=fn; return ()=>{removed=true}; }});
   const calls=[];
   const context={agent:{id:"agent-a"},paseo:{agents:{ref(id){ calls.push(id); return {timeline:{async refetch(opts) {
     calls.push(opts.direction);

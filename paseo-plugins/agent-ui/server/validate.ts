@@ -1,42 +1,6 @@
 import type { z } from "zod";
-import { surfaceIdOf, pathParts, type A2uiInput, type Component, type Json, type Message } from "../shared/a2ui.ts";
-
-export type Surface = { components: Component[]; data: Json };
-function applyMessage(surface: Surface | null | undefined, message: Message): Surface | null | undefined {
-  if ("createSurface" in message) return { components: message.createSurface.components, data: message.createSurface.dataModel };
-  if ("deleteSurface" in message || !surface) return null;
-  if ("updateComponents" in message) {
-    const parts = new Map(surface.components.map(part => [part.id, part]));
-    for (const part of message.updateComponents.components) parts.set(part.id, part);
-    return { ...surface, components: [...parts.values()] };
-  }
-  const { path, value } = message.updateDataModel;
-  const keys = pathParts(path ?? "");
-  const set = (node: Json, index: number): Json | undefined => {
-    if (index >= keys.length) return value;
-    const key = keys[index];
-    if (Array.isArray(node)) {
-      if (!/^(0|[1-9]\d*)$/.test(key)) return undefined;
-      if (Number(key) > node.length) return value === null ? node : undefined;
-    }
-    const copy = Array.isArray(node) ? node.slice() : node !== null && typeof node === "object" ? { ...node } : {};
-    const fields = copy as Record<string, Json>;
-    const existing = Object.hasOwn(fields, key);
-    if (value === null && !existing) return node;
-    if (value === null && index === keys.length - 1) {
-      if (Array.isArray(copy)) copy[Number(key)] = null;
-      else delete fields[key];
-    } else {
-      const child = set(existing ? fields[key] : null, index + 1);
-      if (child === undefined) return undefined;
-      if (value === null && child === fields[key]) return node;
-      Object.defineProperty(copy, key, { value: child, enumerable: true, writable: true, configurable: true });
-    }
-    return copy;
-  };
-  const data = set(surface.data, 0);
-  return data === undefined ? undefined : { ...surface, data };
-}
+import { surfaceIdOf, pathParts, type A2uiInput } from "../shared/a2ui.ts";
+import { applyMessage, type Surface } from "../shared/timeline.ts";
 
 export function schemaErrors(raw: unknown, issues: z.ZodIssue[]): string[] {
   function valueAt(keys: PropertyKey[]) {
