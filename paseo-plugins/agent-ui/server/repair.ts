@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import type { PaseoAgentHandle } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { newerHuman, repairMarker, repairMetadata, repairState, repairTargets } from "../shared/repair-state.ts";
 import { readTimeline, replayTimeline, type RecordedBlock, type TimelineEntry } from "../shared/timeline.ts";
 
-type Agent = Pick<PaseoAgentHandle, "id" | "metadata" | "timeline" | "send" | "setMetadata">;
+type Agent = Pick<ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>, "id" | "metadata" | "timeline" | "send" | "setMetadata">;
 
 function repairMessage(blocks: RecordedBlock[]) {
   const details = blocks.flatMap(({ result }) => result.kind === "error"

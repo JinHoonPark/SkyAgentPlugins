@@ -1,7 +1,7 @@
-import type { PaseoAgentTimelineHandle } from "@getpaseo/client";
+import type { PluginPaseoApi } from "@getpaseo/plugin/client";
 import { readTimeline, replayTimeline, type SurfaceHistory } from "../shared/timeline.ts";
 
-type Timeline = Pick<PaseoAgentTimelineHandle, "refetch" | "subscribe">;
+type Timeline = Pick<ReturnType<PluginPaseoApi["agents"]["ref"]>["timeline"], "refetch" | "subscribe">;
 type Snapshot = SurfaceHistory | Error | undefined;
 
 export function observeHistory(timeline: Timeline) {

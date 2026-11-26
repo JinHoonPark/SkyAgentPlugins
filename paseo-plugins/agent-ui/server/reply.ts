@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { PaseoAgentHandle } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { answerState, replyMetadata, unresolvedReply, type PendingReply } from "../shared/answer-state.ts";
 import type { sendReply } from "../shared/rpc.ts";
 import { readTimelineSnapshot, replayTimeline } from "../shared/timeline.ts";
 
-type Agent = Pick<PaseoAgentHandle, "id" | "refresh" | "timeline" | "setMetadata" | "send">;
+type Agent = Pick<ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>, "id" | "refresh" | "timeline" | "setMetadata" | "send">;
 type Request = RpcInput<typeof sendReply>;
 type Outcome = RpcOutput<typeof sendReply>;
 

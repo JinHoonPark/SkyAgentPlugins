@@ -1,12 +1,28 @@
-import type { PaseoAgentTimelineHandle } from "@getpaseo/client";
 import type { Surface } from "./a2ui.ts";
 import { segmentAnswer, type AnswerBlock } from "./segment.ts";
 import { validateBlock, type BlockResult, type SurfaceChange } from "./validate.ts";
 import { applyQuestionChanges } from "./question-versions.ts";
 
-export type TimelineReader = Pick<PaseoAgentTimelineHandle, "refetch">;
-export type TimelineEntry = Awaited<ReturnType<TimelineReader["refetch"]>>["entries"][number];
-export type AssistantItem = Extract<TimelineEntry["item"], { type: "assistant_message" }>;
+type TimelineCursor = { epoch: string; seq: number };
+export type AssistantItem = { type: "assistant_message"; text: string; messageId?: string };
+export type TimelineEntry = {
+  item: AssistantItem
+    | { type: "user_message"; text: string }
+    | { type: "reasoning" | "tool_call" | "todo" | "error" | "notification" | "compaction" | "plugin" };
+  timestamp: string;
+  turnId?: string;
+  seqStart: number;
+  seqEnd: number;
+};
+export type TimelineReader = {
+  refetch(options: { direction: "tail" | "before"; cursor?: TimelineCursor; limit: number }): Promise<{
+    epoch: string;
+    entries: TimelineEntry[];
+    error: string | null;
+    hasOlder: boolean;
+    startCursor: TimelineCursor | null;
+  }>;
+};
 export type RecordedBlock = { key: string; block: AnswerBlock; result: BlockResult };
 export type RecordedAnswer = { entry: TimelineEntry; item: AssistantItem; blocks: RecordedBlock[] };
 export type SurfaceVersion = { key: string; answerEnd: number };
