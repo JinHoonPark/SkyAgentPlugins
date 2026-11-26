@@ -1,0 +1,6 @@
+{
+  "id": "agent-ui",
+  "name": "Agent UI",
+  "description": "에이전트 답변의 A2UI 블록을 타임라인에 표시합니다.",
+  "requirements": { "paseo": ">=0.17.4" }
+}

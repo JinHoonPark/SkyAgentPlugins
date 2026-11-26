@@ -1,0 +1,5 @@
+{
+  "id": "agent-ui-trial-provider",
+  "name": "Agent UI Trial Provider",
+  "requirements": { "paseo": ">=0.17.4" }
+}

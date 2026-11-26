@@ -1,0 +1,142 @@
+import type { Component, Json, VerdictList } from "../shared/a2ui.ts";
+import { asBoolean, evaluate, readValue, resolvePath } from "./functions.ts";
+import { walkTree, type SurfaceNode } from "../shared/surface-tree.ts";
+
+export type InputPart = Extract<Component, { component: "ChoicePicker" | "CheckBox" }>;
+export type InputNode = SurfaceNode & { part: InputPart };
+type InputValue = string[] | boolean;
+type Edit = { version: string | undefined; value: InputValue };
+export type Edits = Map<string, Edit>;
+
+export const approvalOptions = [{ id: "approve", label: "승인" }, { id: "hold", label: "보류" }] as const;
+
+function approvalKey(node: SurfaceNode) {
+  return JSON.stringify([node.key, "ApprovalCard"]);
+}
+
+export function approvalValue(edits: Edits, node: SurfaceNode) {
+  if (node.part.component !== "ApprovalCard") return;
+  const edit = edits.get(approvalKey(node));
+  if (!edit || edit.version !== node.questionVersion || !Array.isArray(edit.value)) return;
+  const [selected] = edit.value;
+  return approvalOptions.find(option => option.id === selected);
+}
+
+export function setApproval(edits: Edits, node: SurfaceNode, option: string) {
+  if (node.part.component !== "ApprovalCard" || !approvalOptions.some(({ id }) => id === option)) return;
+  edits.set(approvalKey(node), { version: node.questionVersion, value: [option] });
+}
+
+function verdictKey(node: SurfaceNode, item: string) {
+  return JSON.stringify([node.key, "VerdictList", item]);
+}
+
+export function verdictValues(edits: Edits, node: SurfaceNode) {
+  const values = new Map<string, VerdictList["options"][number]>();
+  if (node.part.component !== "VerdictList") return values;
+  const { part } = node;
+  const options = new Map(part.options.map(option => [option.id, option]));
+  for (const { id } of part.items) {
+    const edit = edits.get(verdictKey(node, id));
+    if (!edit || edit.version !== node.questionVersion || !Array.isArray(edit.value)) continue;
+    const option = options.get(edit.value[0]);
+    if (option) values.set(id, option);
+  }
+  return values;
+}
+
+export function setVerdict(edits: Edits, node: SurfaceNode, item: string, option: string) {
+  const part = node.part;
+  if (part.component !== "VerdictList" || !part.items.some(candidate => candidate.id === item) ||
+      !part.options.some(candidate => candidate.id === option)) return;
+  edits.set(verdictKey(node, item), { version: node.questionVersion, value: [option] });
+}
+
+export function isInput(node: SurfaceNode): node is InputNode {
+  return node.part.component === "ChoicePicker" || node.part.component === "CheckBox";
+}
+
+function binding({ part, scope }: Pick<InputNode, "part" | "scope">) {
+  const { value } = part;
+  return value && typeof value === "object" && !Array.isArray(value) && "@path" in value ?
+    resolvePath(value["@path"], scope) : undefined;
+}
+
+function allowed(part: InputPart, value: InputValue | Json | undefined): InputValue {
+  if (part.component === "CheckBox") return asBoolean(value);
+  const known = new Set(part.options.map(option => option.value));
+  const values: Json[] = Array.isArray(value) ? value : [];
+  const selected = [...new Set(values.filter((item): item is string => typeof item === "string" && known.has(item)))];
+  return part.variant === "multipleSelection" ? selected : selected.slice(0, 1);
+}
+
+export function inputValue(node: InputNode, data: Json, edits: Edits) {
+  const edit = edits.get(node.key);
+  const edited = !!edit && edit.version === node.questionVersion;
+  const value = allowed(node.part, edited ? edit.value : evaluate(node.part.value, data, node.scope));
+  const answered = Array.isArray(value) ? value.length > 0 : value || edited;
+  return { value, answered };
+}
+
+export function setInput(edits: Edits, node: InputNode, value: InputValue) {
+  edits.set(node.key, { version: node.questionVersion, value: allowed(node.part, value) });
+}
+
+export function toggleChoice(node: InputNode, data: Json, edits: Edits, option: string) {
+  if (node.part.component !== "ChoicePicker") return;
+  const { value } = inputValue(node, data, edits);
+  if (!Array.isArray(value)) return;
+  setInput(edits, node, node.part.variant !== "multipleSelection" ? [option] :
+    value.includes(option) ? value.filter(selected => selected !== option) : [...value, option]);
+}
+
+export function reconcileInputs(root: SurfaceNode, edits: Edits) {
+  if (!edits.size) return;
+  const retained = new Set<string>();
+  for (const node of walkTree(root)) {
+    if (node.part.component === "ApprovalCard") {
+      if (approvalValue(edits, node)) retained.add(approvalKey(node));
+    } else if (node.part.component === "VerdictList") {
+      for (const item of verdictValues(edits, node).keys()) retained.add(verdictKey(node, item));
+    } else if (isInput(node)) {
+      const edit = edits.get(node.key);
+      if (!edit || edit.version !== node.questionVersion) continue;
+      edit.value = allowed(node.part, edit.value);
+      retained.add(node.key);
+    }
+  }
+  for (const key of edits.keys()) {
+    if (!retained.has(key)) edits.delete(key);
+  }
+}
+
+function writeValue(model: Json, path: readonly string[], value: Json): Json {
+  const [key, ...rest] = path;
+  if (key === undefined) return value;
+  const child = writeValue(readValue(model, [key]) ?? null, rest, value);
+  return Array.isArray(model) ? model.map((item, index) => String(index) === key ? child : item) :
+    { ...(model && typeof model === "object" ? model : {}), [key]: child };
+}
+
+export function inputErrors(root: SurfaceNode, data: Json, edits: Edits) {
+  const nodes = [...walkTree(root)];
+  let current = data;
+  for (const node of nodes.filter(isInput)) {
+    const path = binding(node);
+    if (!path) continue;
+    const { value, answered } = inputValue(node, data, edits);
+    current = writeValue(current, path, answered ? value : Array.isArray(value) ? [] : null);
+  }
+
+  const errors = new Map<string, string>();
+  for (const node of nodes) {
+    const part = node.part;
+    if (!("@checks" in part)) continue;
+    const ownPath = isInput(node) ? binding(node) : undefined;
+    const { value, answered } = isInput(node) ? inputValue(node, data, edits) : { value: null, answered: false };
+    const local = ownPath ? writeValue(current, ownPath, answered ? value : Array.isArray(value) ? [] : null) : current;
+    const first = part["@checks"]?.find(check => !asBoolean(evaluate(check.condition, local, node.scope)));
+    if (first) errors.set(node.key, first.message?.trim() || "입력값을 확인해 주세요.");
+  }
+  return errors;
+}
