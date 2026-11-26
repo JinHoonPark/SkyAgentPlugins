@@ -2,58 +2,37 @@ import type { PaseoAgentTimelineHandle } from "@getpaseo/client";
 import { readTimeline, replayTimeline, type SurfaceHistory } from "../shared/timeline.ts";
 
 type Timeline = Pick<PaseoAgentTimelineHandle, "refetch" | "subscribe">;
+type Snapshot = SurfaceHistory | Error | undefined;
 
-export function createHistoryStore() {
-  const feeds = new Map<string, ReturnType<typeof createHistoryFeed>>();
-  return {
-    subscribe(key: string, timeline: Timeline, notify: () => void) {
-      let feed = feeds.get(key);
-      if (!feed) {
-        feed = createHistoryFeed(timeline);
-        feeds.set(key, feed);
-      }
-      const release = feed.subscribe(notify);
-      return () => {
-        release();
-        if (!feed.size()) {
-          feed.close();
-          feeds.delete(key);
-        }
-      };
-    },
-    snapshot(key: string) {
-      return feeds.get(key)?.snapshot();
-    },
-    refresh(key: string) {
-      return feeds.get(key)?.refresh();
-    },
-    close() {
-      for (const feed of feeds.values()) feed.close();
-      feeds.clear();
-    },
-  };
-}
-
-function createHistoryFeed(timeline: Timeline) {
-  const listeners = new Set<() => void>();
-  let snapshot: SurfaceHistory | Error | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+export function observeHistory(timeline: Timeline) {
+  let snapshot: Snapshot;
   let pending: Promise<void> | undefined;
-  let dirty = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let subscription: ReturnType<Timeline["subscribe"]> | undefined;
+  let retryDelay = 50;
+  let observation = 0;
   let closed = false;
+  let dirty = false;
+  let generation = 0;
+  const listeners = new Set<() => void>();
+  const publish = (next: Snapshot) => {
+    snapshot = next;
+    for (const notify of listeners) notify();
+  };
   const refresh = () => {
     if (closed) return;
     dirty = true;
     pending ??= (async () => {
       while (dirty && !closed) {
         dirty = false;
+        const reading = generation;
         try {
-          const next = replayTimeline(await readTimeline(timeline));
-          if (!closed) snapshot = next;
+          const next = replayTimeline(await readTimeline(timeline), true);
+          if (!closed && generation === reading) publish(next);
         } catch (error) {
-          if (!closed) snapshot = new Error(String(error));
+          if (!closed && generation === reading) publish(new Error(String(error)));
         }
-        if (!closed) for (const notify of listeners) notify();
       }
     })().finally(() => {
       pending = undefined;
@@ -61,33 +40,75 @@ function createHistoryFeed(timeline: Timeline) {
     });
     return pending;
   };
-  const subscription = timeline.subscribe(event => {
-    if (event.event.type === "subscription_restored" || event.event.type === "replacement") {
-      clearTimeout(timer);
-      timer = undefined;
+
+  const invalidate = () => {
+    generation++;
+    clearTimeout(timer);
+    timer = undefined;
+    publish(undefined);
+  };
+
+  function connect() {
+    if (closed) return;
+    const current = ++observation;
+    const retryObservation = () => {
+      if (closed || current !== observation) return;
+      observation++;
+      const previous = subscription;
+      subscription = undefined;
+      previous?.();
+      invalidate();
+      retry = setTimeout(connect, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 2000);
       void refresh();
-      return;
+    };
+    try {
+      const next = timeline.subscribe(({ event }) => {
+        if (closed || current !== observation) return;
+        if (event.type === "error") {
+          retryObservation();
+        } else if (event.type === "subscription_restored" || event.type === "replacement") {
+          invalidate();
+          void refresh();
+        } else if (event.type === "turn_completed" || event.type === "turn_failed" ||
+          event.type === "turn_canceled" || (event.type === "timeline" &&
+            (event.item.type === "assistant_message" || event.item.type === "user_message"))) {
+          if (timer === undefined) timer = setTimeout(() => {
+            timer = undefined;
+            void refresh();
+          }, 25);
+        }
+      });
+      if (closed || current !== observation) {
+        next();
+        return;
+      }
+      subscription = next;
+      void next.ready.then(() => {
+        if (closed || current !== observation) return;
+        retryDelay = 50;
+        return refresh();
+      }, retryObservation);
+    } catch {
+      retryObservation();
     }
-    if (timer === undefined) {
-      timer = setTimeout(() => {
-        timer = undefined;
-        void refresh();
-      }, 75);
-    }
-  });
-  void subscription.ready.then(() => refresh(), () => refresh());
+  }
+
+  connect();
   return {
     snapshot: () => snapshot,
+    refresh,
     subscribe(notify: () => void) {
       listeners.add(notify);
       return () => { listeners.delete(notify); };
     },
     size: () => listeners.size,
-    refresh,
     close() {
       closed = true;
       clearTimeout(timer);
-      subscription();
+      clearTimeout(retry);
+      subscription?.();
+      listeners.clear();
     },
   };
 }

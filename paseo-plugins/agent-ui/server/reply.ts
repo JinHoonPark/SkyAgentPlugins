@@ -1,58 +1,89 @@
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import type { z } from "zod";
-import { replyRpc } from "../shared/rpc.ts";
-import { readTimeline, replayTimeline } from "../shared/timeline.ts";
+import { randomUUID } from "node:crypto";
+import type { PaseoAgentHandle } from "@getpaseo/client";
+import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
+import { answerState, replyMetadata, unresolvedReply, type PendingReply } from "../shared/answer-state.ts";
+import type { sendReply } from "../shared/rpc.ts";
+import { readTimelineSnapshot, replayTimeline } from "../shared/timeline.ts";
 
-type Input = z.output<typeof replyRpc.input>;
-type Result = z.output<typeof replyRpc.output>;
+type Agent = Pick<PaseoAgentHandle, "id" | "refresh" | "timeline" | "setMetadata" | "send">;
+type Request = RpcInput<typeof sendReply>;
+type Outcome = RpcOutput<typeof sendReply>;
 
-export function createReplyHandler() {
-  const busy = new Map<string, Promise<Result>>();
-  const awaitingHistory = new Map<string, number>();
-  return (input: Input, context: PluginHandlerContext): Promise<Result> => {
-    const { agentId, surfaceId } = input;
-    const key = JSON.stringify([agentId, surfaceId]);
-    const existing = busy.get(key);
-    if (existing) return existing;
-    const request = send(key, input, context).finally(() => { busy.delete(key); });
-    busy.set(key, request);
-    return request;
-  };
+function explicitlyRejected(error: unknown) {
+  // SDK 0.17.4 discards accepted:false and throws a plain Error from this site.
+  // Transport errors, including plain Errors, originate elsewhere.
+  if (!(error instanceof Error) || error.name !== "Error" || typeof error.stack !== "string") return false;
+  const headline = error.message ? "Error: " + error.message : "Error";
+  if (!error.stack.startsWith(headline + "\n")) return false;
+  const frame = error.stack.slice(headline.length + 1).split("\n", 1)[0];
+  return /^\s*at DaemonClient\.sendAgentMessage \(.*[\\/]@getpaseo[\\/]client[\\/]dist[\\/]daemon-client\.js:2730:19\)$/.test(frame);
+}
 
-  async function send(key: string, { agentId, surfaceId, text }: Input, { paseo }: PluginHandlerContext): Promise<Result> {
-    try {
-      const agent = paseo.agents.ref(agentId);
-      const history = replayTimeline(await readTimeline(agent.timeline));
-      const current = history.surfaces.get(surfaceId);
-      if (!current?.surface) {
-        awaitingHistory.delete(key);
-        return { status: "rejected", message: "응답할 수 있는 UI가 없습니다." };
-      }
-      const previousReply = awaitingHistory.get(key);
-      if (previousReply !== undefined) {
-        if (history.lastUserSeq <= previousReply) return { status: "pending" };
-        awaitingHistory.delete(key);
-      }
-      if (history.lastUserSeq > current.seqEnd) return { status: "answered" };
-      if (agent.status === "running") return { status: "rejected", message: "작업이 끝나면 다시 보내 주세요." };
-      awaitingHistory.set(key, current.seqEnd);
+export function makeReplyHandler() {
+  const running = new Map<string, Promise<Outcome>>();
+  const knownPending = new Map<string, PendingReply>();
+
+  async function send(agent: Agent, request: Request): Promise<Outcome> {
+    if (agent.id !== request.agentId) return "stale";
+    let pending: PendingReply | undefined;
+    let sending = false;
+    const clear = async () => {
+      if (!pending) return true;
       try {
-        await agent.send(text);
-        return { status: "sent" };
+        await agent.setMetadata({ [replyMetadata]: null });
+        knownPending.delete(agent.id);
+        return true;
       } catch {
-        try {
-          const observed = replayTimeline(await readTimeline(agent.timeline));
-          if (observed.lastUserSeq > current.seqEnd) {
-            awaitingHistory.delete(key);
-            return { status: "answered" };
-          }
-        } catch {
-          // Keep the send locked until a later timeline read confirms it.
-        }
-        return { status: "uncertain", message: "메시지 수락 여부를 확인하고 있습니다." };
+        return false;
       }
-    } catch {
-      return { status: "rejected", message: "기록을 읽지 못했습니다. 다시 보내 주세요." };
+    };
+    try {
+      const snapshot = await readTimelineSnapshot(agent.timeline);
+      const history = replayTimeline(snapshot.entries);
+      const record = answerState(history, request.surfaceId, request.originKey);
+      if (!record || record.version !== request.version) return "stale";
+      if (record.answered) return "answered";
+
+      const current = (await agent.refresh())?.agent;
+      if (!current || current.id !== request.agentId || current.archivedAt) return "stale";
+      if (unresolvedReply(history, knownPending.get(agent.id)) ||
+          unresolvedReply(history, current.metadata?.[replyMetadata])) return "pending";
+      knownPending.delete(agent.id);
+      if (current.status !== "idle" || current.activeTurn) return "busy";
+
+      pending = { after: history.lastSeq, messageId: randomUUID() };
+      knownPending.set(agent.id, pending);
+      await agent.setMetadata({ [replyMetadata]: pending });
+
+      // Read the record after refreshing status so the tail can detect a turn that started meanwhile.
+      const ready = (await agent.refresh())?.agent;
+      if (ready?.id !== request.agentId || ready.status !== "idle" || ready.activeTurn || ready.archivedAt) {
+        return await clear() ? "busy" : "unknown";
+      }
+      const tail = await agent.timeline.refetch({ direction: "tail", limit: 1 });
+      if (tail.error) return await clear() ? "failed" : "unknown";
+      if (tail.epoch !== snapshot.epoch || (tail.entries.at(-1)?.seqEnd ?? -1) !== pending.after) {
+        return await clear() ? "stale" : "unknown";
+      }
+      if (tail.agent && (tail.agent.id !== request.agentId || tail.agent.status !== "idle" ||
+          tail.agent.activeTurn || tail.agent.archivedAt)) {
+        return await clear() ? "busy" : "unknown";
+      }
+
+      sending = true;
+      await agent.send(request.text, { messageId: pending.messageId });
+      return "sent";
+    } catch (error) {
+      if (sending && !explicitlyRejected(error)) return "unknown";
+      return await clear() ? "failed" : "unknown";
     }
   }
+
+  return (agent: Agent, request: Request) => {
+    const attempt = (running.get(agent.id) ?? Promise.resolve()).then(() => send(agent, request));
+    running.set(agent.id, attempt);
+    return attempt.finally(() => {
+      if (running.get(agent.id) === attempt) running.delete(agent.id);
+    });
+  };
 }

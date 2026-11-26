@@ -1,18 +1,23 @@
 {
   "name": "agent-ui",
   "private": true,
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "vendor:date-fns": "esbuild shared/vendor/date-fns.entry.ts --bundle --format=esm --platform=neutral --target=es2020 --outfile=shared/vendor/date-fns.js"
   },
   "devDependencies": {
     "@getpaseo/client": "0.17.4",
     "@getpaseo/plugin": "0.17.4",
     "@types/node": "^22",
     "@types/react": "~19.2.0",
+    "date-fns": "4.1.0",
+    "esbuild": "^0.25.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "typescript": "^5.9.3",
-    "zod": "^4.4.3"
+    "zod": "4.4.3"
   }
 }

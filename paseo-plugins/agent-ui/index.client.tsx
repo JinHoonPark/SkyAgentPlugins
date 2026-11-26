@@ -1,19 +1,18 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { makeRenderer } from "./client/render.tsx";
-import { rendererRow } from "./shared/a2ui.ts";
-import { transformTool } from "./shared/timeline.ts";
+import { makeRenderer, Prose } from "./client/render.tsx";
+import { blockKind, blockRow, proseKind, proseRow, transformAnswer } from "./client/transform.ts";
 
 export default function contribute(client: PluginClientContext) {
-  const { Component, close } = makeRenderer(client);
-  const transform = client.addTimelineTransformer({
-    id: "agent-ui",
-    query: { itemType: "tool_call" },
-    transform: transformTool,
+  const renderer = makeRenderer();
+  const removeTransform = client.addTimelineTransformer({
+    id: "agent-ui", query: { itemType: "assistant_message" }, transform: transformAnswer,
   });
-  const render = client.addTimelineRenderer({ kind: "agent-ui", version: 1, schema: rendererRow, Component });
+  const removeBlock = client.addTimelineRenderer({ kind: blockKind, version: 1, schema: blockRow, Component: renderer.Block });
+  const removeProse = client.addTimelineRenderer({ kind: proseKind, version: 1, schema: proseRow, Component: Prose });
   return () => {
-    transform();
-    render();
-    close();
+    removeTransform();
+    removeBlock();
+    removeProse();
+    renderer.close();
   };
 }

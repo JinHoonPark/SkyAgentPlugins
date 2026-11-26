@@ -1,0 +1,64 @@
+import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
+import type { sendReply } from "../shared/rpc.ts";
+import { appendToComposer } from "./composer.ts";
+import type { Edits } from "./input-state.ts";
+
+type Reply = (request: RpcInput<typeof sendReply>) => Promise<RpcOutput<typeof sendReply>>;
+type Composers = Parameters<typeof appendToComposer>[0];
+type State = { kind: "idle" | "working" | "waiting"; message?: string; after?: number };
+
+export function actionDisabled(flags: { available: boolean; busy: boolean; answered: boolean; pending: boolean },
+  state: State, lastHumanSeq: number) {
+  return !flags.available || flags.busy || flags.answered || flags.pending || state.kind === "working" ||
+    (state.kind === "waiting" && lastHumanSeq <= (state.after ?? Infinity));
+}
+
+export function createInteraction() {
+  const edits: Edits = new Map();
+  const listeners = new Set<() => void>();
+  let state: State = { kind: "idle" };
+  function publish(next: State) {
+    state = next;
+    for (const listener of listeners) listener();
+  }
+  return {
+    edits,
+    snapshot: () => state,
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    async draft(composers: Composers, text: string) {
+      if (state.kind === "working") return;
+      publish({ kind: "working" });
+      try {
+        const result = await appendToComposer(composers, text);
+        publish({ kind: "idle", message: result === "unavailable" ? "이 에이전트의 입력창을 찾지 못했습니다." :
+          result === "unfocused" ? "답을 담았습니다. 입력창으로 포커스를 옮기지 못했습니다." : undefined });
+      } catch {
+        publish({ kind: "idle", message: "입력창에 답을 담지 못했습니다." });
+      }
+    },
+    async send(reply: Reply, request: RpcInput<typeof sendReply>, after: number) {
+      if (state.kind === "working") return;
+      publish({ kind: "working" });
+      let result: RpcOutput<typeof sendReply>;
+      try { result = await reply(request); } catch { result = "unknown"; }
+      switch (result) {
+        case "sent":
+        case "answered":
+        case "pending":
+          publish({ kind: "waiting", after });
+          break;
+        case "unknown":
+          publish({ kind: "waiting", after, message: "응답 접수 여부를 확인 중입니다." });
+          break;
+        case "busy":
+          publish({ kind: "idle", message: "에이전트가 작업 중입니다." });
+          break;
+        case "stale":
+          publish({ kind: "idle", message: "UI가 갱신되었습니다. 최신 내용을 확인해 주세요." });
+          break;
+        case "failed":
+          publish({ kind: "idle", message: "응답을 보내지 못했습니다. 다시 시도해 주세요." });
+      }
+    },
+  };
+}
