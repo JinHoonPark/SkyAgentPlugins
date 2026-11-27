@@ -70,12 +70,16 @@ function allowed(part: InputPart, value: InputValue | Json | undefined): InputVa
   return part.variant === "multipleSelection" ? selected : selected.slice(0, 1);
 }
 
-export function inputValue(node: InputNode, data: Json, edits: Edits) {
+export function inputValue(node: InputNode, data: Json, edits: Edits, useDefault = true) {
   const edit = edits.get(node.key);
   const edited = !!edit && edit.version === node.questionVersion;
-  const value = allowed(node.part, edited ? edit.value : evaluate(node.part.value, data, node.scope));
+  const value = allowed(node.part, edited ? edit.value : useDefault ? evaluate(node.part.value, data, node.scope) : undefined);
   const answered = Array.isArray(value) ? value.length > 0 : value || edited;
   return { value, answered };
+}
+
+export function displayInputValue(node: InputNode, { data, edits, past }: { data: Json; edits: Edits; past: boolean }) {
+  return inputValue(node, data, edits, !past);
 }
 
 export function setInput(edits: Edits, node: InputNode, value: InputValue) {

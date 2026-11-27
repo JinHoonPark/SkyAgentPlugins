@@ -7,7 +7,7 @@ type TimelineCursor = { epoch: string; seq: number };
 export type AssistantItem = { type: "assistant_message"; text: string; messageId?: string };
 export type TimelineEntry = {
   item: AssistantItem
-    | { type: "user_message"; text: string }
+    | { type: "user_message"; text: string; id?: string; messageId?: string; clientMessageId?: string }
     | { type: "reasoning" | "tool_call" | "todo" | "error" | "notification" | "compaction" | "plugin" };
   timestamp: string;
   turnId?: string;
@@ -25,7 +25,7 @@ export type TimelineReader = {
 };
 export type RecordedBlock = { key: string; block: AnswerBlock; result: BlockResult };
 export type RecordedAnswer = { entry: TimelineEntry; item: AssistantItem; blocks: RecordedBlock[] };
-export type SurfaceVersion = { key: string; answerEnd: number };
+export type SurfaceVersion = { key: string; answerEnd: number; origin?: { messageId: string; ordinal: number } };
 
 export async function readTimelineSnapshot(timeline: TimelineReader) {
   let page = await timeline.refetch({ direction: "tail", limit: 500 });
@@ -76,7 +76,8 @@ export function replayTimeline(entries: readonly TimelineEntry[], trackQuestionV
       surfaces.set(result.id, result.surface);
       if (result.surface) {
         const versionKey = JSON.stringify([key, entry.item.messageId ?? null, entry.seqEnd]);
-        versions.set(result.id, { key: versionKey, answerEnd: entry.seqEnd });
+        const origin = entry.item.messageId ? { messageId: entry.item.messageId, ordinal: block.ordinal } : undefined;
+        versions.set(result.id, { key: versionKey, answerEnd: entry.seqEnd, origin });
         if (trackQuestionVersions) {
           questionVersions.set(result.id, applyQuestionChanges(questionVersions.get(result.id), changes, key));
         }

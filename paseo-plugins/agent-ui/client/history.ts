@@ -1,8 +1,8 @@
 import type { PluginPaseoApi } from "@getpaseo/plugin/client";
-import { readTimeline, replayTimeline, type SurfaceHistory } from "../shared/timeline.ts";
+import { readTimelineSnapshot, replayTimeline, type SurfaceHistory } from "../shared/timeline.ts";
 
 type Timeline = Pick<ReturnType<PluginPaseoApi["agents"]["ref"]>["timeline"], "refetch" | "subscribe">;
-type Snapshot = SurfaceHistory | Error | undefined;
+type Snapshot = (SurfaceHistory & { epoch: string }) | Error | undefined;
 
 export function observeHistory(timeline: Timeline) {
   let snapshot: Snapshot;
@@ -28,7 +28,8 @@ export function observeHistory(timeline: Timeline) {
         dirty = false;
         const reading = generation;
         try {
-          const next = replayTimeline(await readTimeline(timeline), true);
+          const { entries, epoch } = await readTimelineSnapshot(timeline);
+          const next = { ...replayTimeline(entries, true), epoch };
           if (!closed && generation === reading) publish(next);
         } catch (error) {
           if (!closed && generation === reading) publish(new Error(String(error)));

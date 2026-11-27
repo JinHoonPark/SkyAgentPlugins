@@ -7,19 +7,25 @@ import { choiceHint, type Component, type Json, type Surface } from "../shared/a
 import { repairDisplay, repairMetadata, repairState } from "../shared/repair-state.ts";
 import { findBlock } from "../shared/timeline.ts";
 import { asBoolean, display, evaluate } from "./functions.ts";
-import { approvalValue, inputErrors, inputValue, isInput, reconcileInputs, setApproval, setInput, setVerdict, toggleChoice, verdictValues, type Edits, type InputNode } from "./input-state.ts";
+import { approvalValue, displayInputValue, inputErrors, isInput, reconcileInputs, setApproval, setInput, setVerdict, toggleChoice, verdictValues, type Edits, type InputNode } from "./input-state.ts";
 import { ApprovalCardView } from "./approval-card.tsx";
 import { VerdictListView } from "./verdict-list.tsx";
 import { ComparisonTableView } from "./comparison-table.tsx";
 import { ResultStatusListView } from "./result-status-list.tsx";
 import { DiagramView } from "./diagram.tsx";
+import { ChartView } from "./chart.tsx";
+import { StatTilesView } from "./stat-tiles.tsx";
+import { StepsView } from "./steps.tsx";
+import { stepsSummary } from "./steps-state.ts";
+import { cardHeaderTint, questionHeading, resultCardStatus } from "./card-header.ts";
+import { SurfaceCard } from "./surface-card.tsx";
 import { surfaceTree, type SurfaceNode } from "../shared/surface-tree.ts";
-import { collectAnswers, buttonLabel } from "./answers.ts";
+import { collectAnswers, buttonLabel, restoreAnswers } from "./answers.ts";
 import { paginate } from "./pagination.ts";
 import { composeAnswer } from "../shared/answer.ts";
-import { answerState, lastHumanSequence, replyMetadata, unresolvedReply } from "../shared/answer-state.ts";
+import { answerState, lastHumanSequence, replyLock, replyMetadata, unresolvedReplies } from "../shared/answer-state.ts";
 import { sendReply } from "../shared/rpc.ts";
-import { actionDisabled, createInteraction } from "./respond.ts";
+import { actionDisabled, createInteraction, responsePending } from "./respond.ts";
 import { observeHistory } from "./history.ts";
 import { blockDisplay, blockRow, proseRow } from "./transform.ts";
 
@@ -40,24 +46,16 @@ function Choices({ node, view }: { node: InputNode & { part: Extract<Component, 
   const [filter, setFilter] = useState("");
   const { part, scope } = node;
   const { data, colors, edits, locked, changed } = view;
-  const { value, answered } = inputValue(node, data, edits);
+  const { value, answered } = displayInputValue(node, view);
   const selected = Array.isArray(value) ? value : [];
   const chips = part.displayStyle === "chips";
   const label = display(part.label, data, scope);
   const number = view.questionNumbers.get(node.key);
   const visible = part.options.filter(option => display(option.label, data, scope).toLowerCase().includes(filter.toLowerCase()));
-  return <View style={{ gap: 10, minWidth: 0, marginVertical: 4, padding: 12, borderWidth: 1, borderRadius: 12,
-    borderColor: colors.border, backgroundColor: colors.surface1 }}>
-    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-      <View style={{ flex: 1, gap: 2 }}>
-        {number !== undefined && view.questionCount > 1 &&
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>질문 {number}/{view.questionCount}</Text>}
-        <Text selectable style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{label}</Text>
-      </View>
-      <Text style={{ color: answered && !view.past ? colors.statusSuccess : colors.foregroundMuted, fontSize: 12 }}>
-        {view.past ? "응답됨" : answered ? "✓ 선택됨" : "미선택"}
-      </Text>
-    </View>
+  return <SurfaceCard colors={colors} insideCard={node.insideCard} gap={10}
+    tint={cardHeaderTint({ component: part.component, past: view.past })}
+    heading={questionHeading(number, view.questionCount)} title={label}
+    status={view.past ? "응답됨" : answered ? "✓ 선택됨" : "미선택"} successful={answered && !view.past}>
     {part.filterable && <TextInput accessibilityLabel={label + " 선택지 검색"}
       placeholder="선택지 검색" placeholderTextColor={colors.foregroundMuted}
       value={filter} onChangeText={setFilter}
@@ -107,7 +105,7 @@ function Choices({ node, view }: { node: InputNode & { part: Extract<Component, 
       })}
     </View>
     <InputError message={view.errors.get(node.key)} colors={colors} />
-  </View>;
+  </SurfaceCard>;
 }
 
 function InputError({ message, colors }: { message?: string; colors: Colors }) {
@@ -124,14 +122,14 @@ function Action({ label, colors, disabled, onPress }: {
   </Pressable>;
 }
 
-function SurfaceView({ surface, questionVersions, colors, interaction, readiness, lastHumanSeq, onAnswer }: {
+function SurfaceView({ surface, questionVersions, colors, interaction, readiness, lastHumanSeq, epoch, answerText, onAnswer }: {
   surface: Surface; questionVersions: ReadonlyMap<string, string>; colors: Colors; interaction: ReturnType<typeof createInteraction>;
-  readiness: Parameters<typeof actionDisabled>[0]; lastHumanSeq: number;
+  readiness: Parameters<typeof actionDisabled>[0]; lastHumanSeq: number; epoch: string; answerText?: string;
   onAnswer: (kind: "send" | "draft", text: string) => void;
 }) {
   const { edits } = interaction;
   const response = useSyncExternalStore(interaction.subscribe, interaction.snapshot);
-  const disabled = actionDisabled(readiness, response, lastHumanSeq);
+  const disabled = actionDisabled(readiness, response, lastHumanSeq, epoch);
   const root = useMemo(() => surfaceTree(surface, questionVersions), [surface, questionVersions]);
   const pagination = useMemo(() => root && paginate(root), [root]);
   const [page, setPage] = useState(0);
@@ -147,7 +145,7 @@ function SurfaceView({ surface, questionVersions, colors, interaction, readiness
   const answer = collectAnswers(root, data, edits);
   const errors = checked ? inputErrors(root, data, edits) : new Map<string, string>();
   function act(kind: "send" | "draft", button?: string) {
-    if (!root || actionDisabled(readiness, interaction.snapshot(), lastHumanSeq)) return;
+    if (!root || actionDisabled(readiness, interaction.snapshot(), lastHumanSeq, epoch)) return;
     const latest = collectAnswers(root, data, edits);
     if (!button && !latest.hasAnswer) return;
     const failures = inputErrors(root, data, edits);
@@ -159,9 +157,11 @@ function SurfaceView({ surface, questionVersions, colors, interaction, readiness
     }
     onAnswer(kind, composeAnswer(latest.rows, button));
   }
-  const locked = readiness.answered || readiness.pending || response.kind === "working" ||
-    (response.kind === "waiting" && lastHumanSeq <= (response.after ?? Infinity));
-  const view = { data, colors, edits, locked, changed: () => redraw(count => count + 1), errors,
+  const waiting = responsePending(response, lastHumanSeq, epoch);
+  const locked = readiness.answered || readiness.pending || waiting;
+  const responseMessage = response.kind === "waiting" && !waiting ? undefined : response.message;
+  const visibleEdits = readiness.answered && answerText !== undefined ? restoreAnswers(root, data, edits, answerText) : edits;
+  const view = { data, colors, edits: visibleEdits, locked, changed: () => redraw(count => count + 1), errors,
     actionsDisabled: disabled, sendButton: (label: string) => act("send", label), questionNumbers, questionCount,
     past: readiness.answered };
   return <View style={{ gap: 10 }}>
@@ -180,15 +180,15 @@ function SurfaceView({ surface, questionVersions, colors, interaction, readiness
         <Action label="입력창에 담기" colors={colors} disabled={disabled || !answer.hasAnswer} onPress={() => act("draft")} />
       </View>
     </View>}
-    {!readiness.answered && (response.message || locked) &&
+    {!readiness.answered && (responseMessage || locked) &&
       <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted }}>
-        {response.message ?? "응답 확인 중"}
+        {responseMessage ?? "응답 확인 중"}
       </Text>}
   </View>;
 }
 
 function Tree({ node, view, foreground }: { node: SurfaceNode; view: InputView; foreground?: string }) {
-  const { part, scope, children } = node;
+  const { part, scope, children, insideCard } = node;
   const { data, colors } = view;
   const child = (node: SurfaceNode | undefined, color = foreground) =>
     node && <Tree node={node} view={view} foreground={color} />;
@@ -239,35 +239,70 @@ function Tree({ node, view, foreground }: { node: SurfaceNode; view: InputView; 
       </Pressable><InputError message={view.errors.get(node.key)} colors={colors} /></View>;
     }
     case "ApprovalCard":
-      return <View {...accessibility} style={view.past ? past : undefined}><ApprovalCardView {...{ part, data, scope, colors }} locked={view.locked} past={view.past}
+      return <View {...accessibility} style={view.past ? past : undefined}><ApprovalCardView {...{ part, data, scope, colors, insideCard }} locked={view.locked} past={view.past}
         number={view.questionNumbers.get(node.key)} total={view.questionCount}
         selected={approvalValue(view.edits, node)?.id}
         onSelect={option => { setApproval(view.edits, node, option); view.changed(); }} /></View>;
     case "VerdictList": {
       const values = verdictValues(view.edits, node);
-      return <View {...accessibility} style={view.past ? past : undefined}><VerdictListView {...{ part, data, scope, colors }} locked={view.locked}
+      return <View {...accessibility} style={view.past ? past : undefined}><VerdictListView {...{ part, data, scope, colors, insideCard }} locked={view.locked} past={view.past}
+        number={view.questionNumbers.get(node.key)} total={view.questionCount}
         selected={item => values.get(item)?.id}
         onSelect={(item, option) => { setVerdict(view.edits, node, item, option); view.changed(); }} /></View>;
     }
     case "ComparisonTable":
       return <View {...accessibility} style={{ minWidth: 0 }}><ComparisonTableView {...{ part, data, scope, colors }} /></View>;
     case "ResultStatusList":
-      return <View {...accessibility}><ResultStatusListView {...{ part, data, scope, colors }} /></View>;
+      return <View {...accessibility}>
+        <SurfaceCard {...{ colors, insideCard }} {...resultCardStatus(part.items)} title="결과">
+          <ResultStatusListView {...{ part, data, scope, colors }} />
+        </SurfaceCard>
+      </View>;
     case "Diagram":
-      return <View {...accessibility} style={{ minWidth: 0 }}><DiagramView source={display(part.source, data, scope)} colors={colors} /></View>;
+      return <View {...accessibility} style={{ minWidth: 0 }}>
+        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title="다이어그램">
+          <DiagramView source={display(part.source, data, scope)} colors={colors} />
+        </SurfaceCard>
+      </View>;
+    case "Chart":
+      return <View {...accessibility} style={{ minWidth: 0 }}>
+        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title="차트"
+          status={part.unit === undefined ? undefined : "단위: " + display(part.unit, data, scope)}>
+          <ChartView {...{ part, data, scope, colors }} />
+        </SurfaceCard>
+      </View>;
+    case "StatTiles":
+      return <View {...accessibility} style={{ minWidth: 0 }}>
+        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title="요약">
+          <StatTilesView {...{ part, data, scope, colors }} />
+        </SurfaceCard>
+      </View>;
+    case "Steps":
+      return <View {...accessibility} style={{ minWidth: 0 }}>
+        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title="진행"
+          status={stepsSummary(part.items)}>
+          <StepsView {...{ part, data, scope, colors }} />
+        </SurfaceCard>
+      </View>;
     case "ChoicePicker":
       return <View {...accessibility} style={view.past ? past : undefined}><Choices node={{ ...node, part }} view={view} /></View>;
     case "CheckBox": {
       const label = display(part.label, data, scope);
       if (!isInput(node)) return null;
-      return <View {...accessibility} style={{ gap: 4, ...(view.past ? past : undefined) }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text selectable style={{ color: colors.foreground, flexShrink: 1 }}>{label}</Text>
-          <Switch accessibilityLabel={label} disabled={view.locked} value={inputValue(node, data, view.edits).value === true}
-            onValueChange={value => { setInput(view.edits, node, value); view.changed(); }}
-            trackColor={{ false: colors.border, true: colors.accent }} />
-        </View>
-        <InputError message={view.errors.get(node.key)} colors={colors} />
+      const { value, answered } = displayInputValue(node, view);
+      const number = view.questionNumbers.get(node.key);
+      return <View {...accessibility} style={view.past ? past : undefined}>
+        <SurfaceCard {...{ colors, insideCard }} gap={4} tint={cardHeaderTint({ component: part.component, past: view.past })}
+          heading={questionHeading(number, view.questionCount, "확인란")}
+          status={view.past ? "응답됨" : answered ? "✓ 선택됨" : "미선택"} successful={answered && !view.past}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text selectable style={{ color: colors.foreground, flexShrink: 1 }}>{label}</Text>
+            <Switch accessibilityLabel={label} disabled={view.locked} value={value === true}
+              onValueChange={value => { setInput(view.edits, node, value); view.changed(); }}
+              trackColor={{ false: colors.border, true: colors.accent }} />
+          </View>
+          <InputError message={view.errors.get(node.key)} colors={colors} />
+        </SurfaceCard>
       </View>;
     }
   }
@@ -337,14 +372,14 @@ export function makeRenderer() {
       let interaction = interactions.get(identity);
       if (!interaction) interactions.set(identity, interaction = createInteraction());
       const state = interaction;
+      const lock = replyLock(unresolvedReplies(snapshot, snapshot.epoch, answerMetadata), snapshot.epoch, surfaceId);
       const readiness = { available: !!agentStatus,
-        busy: agentStatus !== "idle", answered: version.answered,
-        pending: !!unresolvedReply(snapshot, answerMetadata) };
+        busy: agentStatus !== "idle", answered: version.answered && lock !== "surface", pending: !!lock };
       const lastHumanSeq = lastHumanSequence(snapshot);
       return <SurfaceView key={identity} surface={result.surface} questionVersions={questionVersions} colors={colors} interaction={state}
-        readiness={readiness} lastHumanSeq={lastHumanSeq} onAnswer={(kind, text) => {
+        readiness={readiness} lastHumanSeq={lastHumanSeq} epoch={snapshot.epoch} answerText={version.answerText} onAnswer={(kind, text) => {
           if (kind === "draft") void state.draft(composers, text);
-          else void state.send(reply, { agentId, surfaceId, originKey, version: version.version, text }, snapshot.lastSeq)
+          else void state.send(reply, { agentId, surfaceId, originKey, version: version.version, text }, snapshot.lastSeq, snapshot.epoch)
             .then(() => store?.refresh());
         }} />;
     }

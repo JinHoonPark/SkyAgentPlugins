@@ -121,6 +121,24 @@ function templateFields(part: Component) {
     case "Diagram":
       required(part.source, ["source"], "diagram");
       break;
+    case "Chart":
+      required(part.title, ["title"]);
+      if (part.unit !== undefined) required(part.unit, ["unit"]);
+      part.series.forEach(({ label }, index) => required(label, ["series", index, "label"]));
+      break;
+    case "StatTiles":
+      part.items.forEach(({ value, label, delta }, index) => {
+        required(value, ["items", index, "value"]);
+        required(label, ["items", index, "label"]);
+        if (delta !== undefined) required(delta, ["items", index, "delta"]);
+      });
+      break;
+    case "Steps":
+      part.items.forEach(({ label, detail }, index) => {
+        required(label, ["items", index, "label"]);
+        if (detail !== undefined) required(detail, ["items", index, "detail"]);
+      });
+      break;
     case "Button":
       check(part.action.event.userMessage, "action", "event", "userMessage");
       for (const [key, value] of Object.entries(part.action.event.context ?? {})) {
@@ -134,7 +152,7 @@ function templateFields(part: Component) {
 
 function inspectTemplates(surface: Surface, report: (id: string, path: (string | number)[], reason: string) => void) {
   const fieldsById = new Map<string, ReturnType<typeof templateFields>>();
-  let statusList: string | undefined;
+  let displayOnly: { id: string; component: string } | undefined;
   let interactive: string | undefined;
   for (const part of surface.components) {
     const fields = templateFields(part);
@@ -151,7 +169,10 @@ function inspectTemplates(surface: Surface, report: (id: string, path: (string |
     const key = JSON.stringify([id, scope]);
     if (!part || visited.has(key)) continue;
     visited.add(key);
-    if (part.component === "ResultStatusList") statusList ??= id;
+    const { component } = part;
+    if (component === "ResultStatusList" || component === "Chart" || component === "StatTiles" || component === "Steps") {
+      displayOnly ??= { id, component };
+    }
     if (part.component === "Button" || part.component === "CheckBox" || isQuestion(part)) interactive ??= id;
     for (const { value, path, kind } of fieldsById.get(id) ?? []) {
       try {
@@ -182,7 +203,7 @@ function inspectTemplates(surface: Surface, report: (id: string, path: (string |
       for (const child of childIds(part).slice().reverse()) pending.push({ id: child, scope });
     }
   }
-  if (statusList && interactive) return [statusList, interactive] as const;
+  if (displayOnly && interactive) return { displayOnly, interactive };
 }
 
 export function validateBlock(block: AnswerBlock, known: ReadonlyMap<string, Surface | null>,
@@ -194,7 +215,7 @@ export function validateBlock(block: AnswerBlock, known: ReadonlyMap<string, Sur
     error(path, reason);
     return { kind: "error", errors };
   };
-  if (!block.closed) return fail("$", "a2ui 펜스가 닫히지 않았다.");
+  if (!block.closed) return fail("$", "UI 블록 펜스가 닫히지 않았다.");
   let raw: unknown;
   try { raw = JSON.parse(block.body); } catch { return fail("$", "JSON 문법이 올바르지 않다."); }
   if (!Array.isArray(raw) || !raw.length) return fail("$", "메시지가 하나 이상 든 JSON 배열이 필요하다.");
@@ -226,8 +247,10 @@ export function validateBlock(block: AnswerBlock, known: ReadonlyMap<string, Sur
       if (!errors.some(issue => issue.path === location && issue.reason === reason)) error(location, reason);
     });
     if (conflict) {
-      const paths = conflict.map(id => locate(id, ["component"]));
-      error(paths.find(path => path.endsWith(".component")) ?? paths[0], "결과·상태 목록과 버튼 또는 질문·입력 부품을 같은 UI에 둘 수 없다.");
+      const { displayOnly, interactive } = conflict;
+      const paths = [displayOnly.id, interactive].map(id => locate(id, ["component"]));
+      const subject = displayOnly.component === "ResultStatusList" ? "결과·상태 목록" : "표시 전용 부품(" + displayOnly.component + ")";
+      error(paths.find(path => path.endsWith(".component")) ?? paths[0], subject + "과 버튼 또는 질문·입력 부품을 같은 UI에 둘 수 없다.");
     }
   };
 

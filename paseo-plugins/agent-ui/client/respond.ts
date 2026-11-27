@@ -5,12 +5,16 @@ import type { Edits } from "./input-state.ts";
 
 type Reply = (request: RpcInput<typeof sendReply>) => Promise<RpcOutput<typeof sendReply>>;
 type Composers = Parameters<typeof appendToComposer>[0];
-type State = { kind: "idle" | "working" | "waiting"; message?: string; after?: number };
+type State = { kind: "idle" | "working"; message?: string } |
+  { kind: "waiting"; after: number; epoch: string; message?: string };
+
+export function responsePending(state: State, lastHumanSeq: number, epoch: string) {
+  return state.kind === "working" || (state.kind === "waiting" && state.epoch === epoch && lastHumanSeq <= state.after);
+}
 
 export function actionDisabled(flags: { available: boolean; busy: boolean; answered: boolean; pending: boolean },
-  state: State, lastHumanSeq: number) {
-  return !flags.available || flags.busy || flags.answered || flags.pending || state.kind === "working" ||
-    (state.kind === "waiting" && lastHumanSeq <= (state.after ?? Infinity));
+  state: State, lastHumanSeq: number, epoch: string) {
+  return !flags.available || flags.busy || flags.answered || flags.pending || responsePending(state, lastHumanSeq, epoch);
 }
 
 export function createInteraction() {
@@ -36,7 +40,7 @@ export function createInteraction() {
         publish({ kind: "idle", message: "입력창에 답을 담지 못했습니다." });
       }
     },
-    async send(reply: Reply, request: RpcInput<typeof sendReply>, after: number) {
+    async send(reply: Reply, request: RpcInput<typeof sendReply>, after: number, epoch: string) {
       if (state.kind === "working") return;
       publish({ kind: "working" });
       let result: RpcOutput<typeof sendReply>;
@@ -45,10 +49,10 @@ export function createInteraction() {
         case "sent":
         case "answered":
         case "pending":
-          publish({ kind: "waiting", after });
+          publish({ kind: "waiting", after, epoch });
           break;
         case "unknown":
-          publish({ kind: "waiting", after, message: "응답 접수 여부를 확인 중입니다." });
+          publish({ kind: "waiting", after, epoch, message: "응답 접수 여부를 확인 중입니다." });
           break;
         case "busy":
           publish({ kind: "idle", message: "에이전트가 작업 중입니다." });

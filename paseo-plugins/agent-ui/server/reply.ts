@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
-import { answerState, replyMetadata, unresolvedReply, type PendingReply } from "../shared/answer-state.ts";
+import { answerState, replyLock, replyMetadata, replyRecord, unresolvedReplies, type PendingReply } from "../shared/answer-state.ts";
 import type { sendReply } from "../shared/rpc.ts";
 import { readTimelineSnapshot, replayTimeline } from "../shared/timeline.ts";
 
@@ -21,17 +21,20 @@ function explicitlyRejected(error: unknown) {
 
 export function makeReplyHandler() {
   const running = new Map<string, Promise<Outcome>>();
-  const knownPending = new Map<string, PendingReply>();
+  const knownPending = new Map<string, ReturnType<typeof replyRecord>>();
 
   async function send(agent: Agent, request: Request): Promise<Outcome> {
     if (agent.id !== request.agentId) return "stale";
     let pending: PendingReply | undefined;
+    let previous: PendingReply[] = [];
     let sending = false;
     const clear = async () => {
       if (!pending) return true;
       try {
-        await agent.setMetadata({ [replyMetadata]: null });
-        knownPending.delete(agent.id);
+        const retained = previous.length ? replyRecord(previous[0], previous.slice(1)) : null;
+        await agent.setMetadata({ [replyMetadata]: retained });
+        if (retained) knownPending.set(agent.id, retained);
+        else knownPending.delete(agent.id);
         return true;
       } catch {
         return false;
@@ -42,18 +45,24 @@ export function makeReplyHandler() {
       const history = replayTimeline(snapshot.entries);
       const record = answerState(history, request.surfaceId, request.originKey);
       if (!record || record.version !== request.version) return "stale";
-      if (record.answered) return "answered";
-
       const current = (await agent.refresh())?.agent;
       if (!current || current.id !== request.agentId || current.archivedAt) return "stale";
-      if (unresolvedReply(history, knownPending.get(agent.id)) ||
-          unresolvedReply(history, current.metadata?.[replyMetadata])) return "pending";
+      const { epoch } = snapshot;
+      const unresolved = [knownPending.get(agent.id), current.metadata?.[replyMetadata]]
+        .flatMap(metadata => unresolvedReplies(history, epoch, metadata));
+      const lock = replyLock(unresolved, epoch, request.surfaceId);
+      if (record.answered && lock !== "surface") return "answered";
+      if (lock) return "pending";
       knownPending.delete(agent.id);
       if (current.status !== "idle" || current.activeTurn) return "busy";
 
-      pending = { after: history.lastSeq, messageId: randomUUID() };
-      knownPending.set(agent.id, pending);
-      await agent.setMetadata({ [replyMetadata]: pending });
+      previous = [...new Map(unresolved.map(reply => [reply.messageId, reply])).values()];
+      const answerOrigin = history.versions.get(request.surfaceId)?.origin;
+      pending = { after: history.lastSeq, messageId: randomUUID(), epoch, surfaceId: request.surfaceId,
+        originKey: request.originKey, text: request.text, ...(answerOrigin ? { answerOrigin } : {}) };
+      const recordToSave = replyRecord(pending, previous);
+      knownPending.set(agent.id, recordToSave);
+      await agent.setMetadata({ [replyMetadata]: recordToSave });
 
       // Read the record after refreshing status so the tail can detect a turn that started meanwhile.
       const ready = (await agent.refresh())?.agent;

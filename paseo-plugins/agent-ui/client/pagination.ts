@@ -12,7 +12,8 @@ export function paginate(root: SurfaceNode) {
   let question = 0;
   for (const node of nodes) {
     pageByKey.set(node.key, Math.min(total - 1, Math.floor(question / pageSize)));
-    if (isQuestion(node.part)) questionNumbers.set(node.key, ++question);
+    if (isQuestion(node.part)) question++;
+    if (isQuestion(node.part) || node.part.component === "CheckBox") questionNumbers.set(node.key, questionNumbers.size + 1);
   }
 
   function project(node: SurfaceNode, page: number): SurfaceNode | undefined {
@@ -27,5 +28,5 @@ export function paginate(root: SurfaceNode) {
       if (node.part.component === "Button") pageByKey.set(node.key, index);
     }
   }
-  return { pages, pageByKey, questionNumbers, questionCount: count };
+  return { pages, pageByKey, questionNumbers, questionCount: questionNumbers.size };
 }

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-import { actionDisabled, createInteraction } from "../client/respond.ts";
+import { actionDisabled, createInteraction, responsePending } from "../client/respond.ts";
 import contribute from "../index.server.ts";
 import { makeReplyHandler } from "../server/reply.ts";
-import { answerState, replyMetadata, unresolvedReply } from "../shared/answer-state.ts";
+import { answerState, replyLock, replyMetadata, unresolvedReplies } from "../shared/answer-state.ts";
 import { sendReply } from "../shared/rpc.ts";
 import { replayTimeline } from "../shared/timeline.ts";
 import { create, data, entry, fenced, remove } from "./fixtures/a2ui.mjs";
@@ -18,10 +18,12 @@ function agent(entries = initial(), id = "agent") {
   const metadata = {};
   const sent = [];
   const state = { id, status: "idle", metadata };
+  let epoch = "test";
   return {
     id, entries, metadata, sent, state,
+    setEpoch(value) { epoch = value; },
     timeline: { async refetch(options) {
-      return { epoch: "test", hasOlder: false, error: null, entries: entries.slice(-options.limit) };
+      return { epoch, hasOlder: false, error: null, entries: entries.slice(-options.limit) };
     } },
     async refresh() { return { agent: state }; },
     async setMetadata(patch) { Object.assign(metadata, patch); },
@@ -29,10 +31,10 @@ function agent(entries = initial(), id = "agent") {
   };
 }
 
-function request(handle, entries = handle.entries) {
+function request(handle, entries = handle.entries, surfaceId = "surface") {
   const history = replayTimeline(entries);
-  const originKey = history.creationKeys.get("surface");
-  return { agentId: handle.id, surfaceId: "surface", originKey, version: answerState(history, "surface", originKey)?.version,
+  const originKey = history.creationKeys.get(surfaceId);
+  return { agentId: handle.id, surfaceId, originKey, version: answerState(history, surfaceId, originKey)?.version,
     text: "고를까요? → 안" };
 }
 
@@ -40,7 +42,7 @@ test("the reply RPC accepts only the scoped fields and uses its host agent", asy
   const original = agent();
   let call;
   const close = contribute({
-    addHook: () => () => {}, on: () => () => {},
+    addHook: () => () => {}, on: () => () => {}, registerSettings: () => ({ read: async () => ({ status: "invalid" }) }),
     handle(contract, handler) { assert.equal(contract, sendReply); call = handler; },
   });
   const input = request(original);
@@ -80,11 +82,247 @@ test("serializes requests from two connections and keeps the lock until user his
   assert.equal(handle.sent.length, 1);
   assert.equal(handle.metadata[replyMetadata].messageId, handle.sent[0].messageId);
   assert.equal(await makeReplyHandler()(handle, input), "pending");
-  assert.ok(unresolvedReply(replayTimeline(handle.entries), handle.metadata[replyMetadata]));
+  assert.equal(unresolvedReplies(replayTimeline(handle.entries), "test", handle.metadata[replyMetadata]).length, 1);
   handle.entries.push(entry(3, "user_message", input.text));
   assert.equal(await send(handle, input), "answered");
-  assert.equal(unresolvedReply(replayTimeline(handle.entries), handle.metadata[replyMetadata]), undefined);
+  assert.deepEqual(unresolvedReplies(replayTimeline(handle.entries), "test", handle.metadata[replyMetadata]), []);
   assert.equal(handle.sent.length, 1);
+});
+
+test("opens a new question after a completed reply is replayed in a different epoch", async () => {
+  const handle = agent([entry(13243, "assistant_message", created.item.text)]);
+  const send = makeReplyHandler();
+  const input = request(handle);
+  assert.equal(await send(handle, input), "sent");
+  const pending = handle.metadata[replyMetadata];
+  handle.setEpoch("restored");
+  const reply = entry(1717, "user_message", input.text);
+  delete reply.item.messageId;
+  handle.entries.splice(0, 1,
+    entry(1700, "assistant_message", created.item.text, "restored-turn", handle.entries[0].item.messageId),
+    entry(1710, "assistant_message", fenced([create("note")])), reply,
+    entry(2105, "assistant_message", fenced([create("new", [question])])));
+  const next = request(handle, handle.entries, "new");
+  assert.deepEqual(unresolvedReplies(replayTimeline(handle.entries), "restored", pending), []);
+  assert.equal(await send(handle, next), "sent");
+  assert.equal(handle.metadata[replyMetadata].previous, undefined);
+  assert.equal(pending.epoch, "test");
+  assert.equal(pending.surfaceId, "surface");
+  assert.equal(pending.originKey, input.originKey);
+});
+
+test("stores the current epoch and refuses the same unanswered reply on a new handler", async () => {
+  const handle = agent();
+  const input = request(handle);
+  assert.equal(await makeReplyHandler()(handle, input), "sent");
+  const pending = handle.metadata[replyMetadata];
+  assert.equal(await makeReplyHandler()(handle, input), "pending");
+  assert.equal(handle.sent.length, 1);
+  assert.deepEqual(pending, { after: 2, messageId: handle.sent[0].messageId, epoch: "test",
+    surfaceId: "surface", originKey: input.originKey, text: input.text,
+    answerOrigin: { messageId: created.item.messageId, ordinal: 1 } });
+});
+
+test("unscoped legacy records outside the replayed sequence range do not block a new question", async () => {
+  const handle = agent([entry(2105, "assistant_message", created.item.text)]);
+  for (const pending of [{ after: 13243 }, { after: 13243, messageId: "legacy" }]) {
+    handle.metadata[replyMetadata] = pending;
+    assert.equal(replyLock(unresolvedReplies(replayTimeline(handle.entries), "test", pending), "test", "surface"), undefined);
+    assert.equal(await makeReplyHandler()(handle, request(handle)), "sent");
+  }
+});
+
+test("keeps an unconfirmed old reply scoped across a new send and a restart", async () => {
+  const handle = agent([entry(13243, "assistant_message", created.item.text)]);
+  const oldRequest = request(handle);
+  assert.equal(await makeReplyHandler()(handle, oldRequest), "sent");
+  handle.setEpoch("restored");
+  handle.entries.splice(0, 1, entry(2104, "assistant_message", created.item.text),
+    entry(2105, "assistant_message", fenced([create("new", [question])])));
+  const oldCard = request(handle);
+  const newCard = { ...request(handle, handle.entries, "new"), text: "새 질문 → 답" };
+  assert.notEqual(oldCard.originKey, oldRequest.originKey);
+  assert.equal(await makeReplyHandler()(handle, oldCard), "pending");
+  assert.equal(await makeReplyHandler()(handle, newCard), "sent");
+  assert.equal(handle.metadata[replyMetadata].previous[0].surfaceId, "surface");
+  assert.equal(await makeReplyHandler()(handle, oldCard), "pending");
+  handle.entries.push(entry(2106, "user_message", newCard.text));
+  const remaining = unresolvedReplies(replayTimeline(handle.entries), "restored", handle.metadata[replyMetadata]);
+  assert.equal(replyLock(remaining, "restored", "surface"), "surface");
+  assert.equal(replyLock(remaining, "restored", "new"), undefined);
+  assert.equal(await makeReplyHandler()(handle, oldCard), "pending");
+  assert.equal(handle.sent.length, 2);
+
+  const confirmed = entry(2107, "user_message", "저장본에서 복원된 후속 응답");
+  confirmed.item.clientMessageId = handle.sent[0].messageId;
+  handle.entries.push(confirmed);
+  assert.deepEqual(unresolvedReplies(replayTimeline(handle.entries), "restored", handle.metadata[replyMetadata]), []);
+});
+
+test("does not credit another card's identified reply with identical text", async () => {
+  const handle = agent([entry(13243, "assistant_message", created.item.text)]);
+  const original = request(handle);
+  assert.equal(await makeReplyHandler()(handle, original), "sent");
+  handle.setEpoch("restored");
+  handle.entries.splice(0, 1, entry(1700, "assistant_message", created.item.text),
+    entry(1709, "assistant_message", fenced([create("new", [question])])));
+  const oldCard = request(handle);
+  const newCard = request(handle, handle.entries, "new");
+  assert.equal(newCard.text, original.text);
+  assert.equal(await makeReplyHandler()(handle, newCard), "sent");
+
+  for (const messageId of [handle.sent[1].messageId, "unrecognized-message"]) {
+    handle.entries[2] = entry(1710, "user_message", newCard.text, "reply-turn", messageId);
+    const remaining = unresolvedReplies(replayTimeline(handle.entries), "restored", handle.metadata[replyMetadata]);
+    assert.equal(replyLock(remaining, "restored", "surface"), "surface");
+    assert.equal(replyLock(remaining, "restored", "new"), undefined);
+    assert.equal(await makeReplyHandler()(handle, oldCard), "pending");
+  }
+  assert.equal(handle.sent.length, 2);
+});
+
+test("opens an updated card when an unidentified matching reply followed its previous version", async () => {
+  const handle = agent([entry(13243, "assistant_message", created.item.text)]);
+  const original = request(handle);
+  assert.equal(await makeReplyHandler()(handle, original), "sent");
+  handle.setEpoch("restored");
+  const reply = entry(1710, "user_message", original.text);
+  delete reply.item.messageId;
+  handle.entries.splice(0, 1,
+    entry(1700, "assistant_message", created.item.text, "restored-turn", handle.entries[0].item.messageId), reply,
+    entry(2105, "assistant_message", fenced([data("surface", ["one"], "/value")])));
+  const updated = request(handle);
+  assert.equal(await makeReplyHandler()(handle, updated), "sent");
+  assert.equal(handle.metadata[replyMetadata].previous, undefined);
+});
+
+test("ignores replies to earlier versions when the sent version can be identified", async () => {
+  const update = entry(13243, "assistant_message", fenced([data("surface", ["one"], "/value")]));
+  const handle = agent([...initial(), update]);
+  const original = request(handle);
+  assert.equal(await makeReplyHandler()(handle, original), "sent");
+  const pending = handle.metadata[replyMetadata];
+  assert.equal(pending.answerOrigin.messageId, update.item.messageId);
+
+  handle.setEpoch("restored");
+  const earlier = entry(1710, "user_message", original.text);
+  delete earlier.item.messageId;
+  handle.entries.splice(0, handle.entries.length,
+    entry(1700, "assistant_message", created.item.text), earlier,
+    entry(2105, "assistant_message", update.item.text, "restored-turn", update.item.messageId));
+  assert.equal(await makeReplyHandler()(handle, request(handle)), "pending");
+  assert.equal(handle.sent.length, 1);
+});
+
+test("drops missing surfaces from previous replies through eight restored epochs", async () => {
+  const handle = agent([entry(13243, "assistant_message", created.item.text)]);
+  assert.equal(await makeReplyHandler()(handle, request(handle)), "sent");
+  const retained = [];
+  for (let index = 1; index <= 8; index++) {
+    handle.setEpoch("restored-" + index);
+    const id = "surface-" + index;
+    handle.entries.splice(0, 1, entry(2105, "assistant_message", fenced([create(id, [question])])));
+    assert.equal(await makeReplyHandler()(handle, request(handle, handle.entries, id)), "sent");
+    retained.push(handle.metadata[replyMetadata].previous?.length ?? 0);
+  }
+  assert.deepEqual(retained, Array(8).fill(0));
+});
+
+test("keeps card A pending when an unidentified identical reply belongs to card B", async () => {
+  const cardA = entry(13243, "assistant_message", created.item.text);
+  const cardB = entry(1709, "assistant_message", fenced([create("new", [question])]));
+  const handle = agent([cardA]);
+  const original = request(handle);
+  assert.equal(await makeReplyHandler()(handle, original), "sent");
+
+  handle.setEpoch("restored");
+  handle.entries.splice(0, 1,
+    entry(1700, "assistant_message", cardA.item.text, "restored-turn", cardA.item.messageId), cardB);
+  const newCard = request(handle, handle.entries, "new");
+  assert.equal(newCard.text, original.text);
+  assert.equal(await makeReplyHandler()(handle, newCard), "sent");
+
+  handle.setEpoch("restored-again");
+  const reply = entry(1710, "user_message", newCard.text);
+  delete reply.item.messageId;
+  handle.entries.push(reply, entry(2105, "assistant_message", fenced([create("third", [question])])));
+  const remaining = unresolvedReplies(replayTimeline(handle.entries), "restored-again", handle.metadata[replyMetadata]);
+  assert.equal(replyLock(remaining, "restored-again", "surface"), "surface");
+  assert.equal(replyLock(remaining, "restored-again", "new"), undefined);
+  assert.equal(await makeReplyHandler()(handle, request(handle, handle.entries, "third")), "sent");
+  assert.deepEqual(handle.metadata[replyMetadata].previous.map(record => record.surfaceId), ["surface"]);
+});
+
+test("does not resend an unidentified last version based on an answer to its earlier version", async () => {
+  const update = entry(13243, "assistant_message", fenced([data("surface", ["one"], "/value")]));
+  delete update.item.messageId;
+  const earlier = entry(3, "user_message", request(agent()).text);
+  delete earlier.item.messageId;
+  const handle = agent([created, earlier, update]);
+  assert.equal(await makeReplyHandler()(handle, request(handle)), "sent");
+  assert.equal(handle.metadata[replyMetadata].answerOrigin, undefined);
+
+  handle.setEpoch("restored");
+  handle.entries.splice(0, handle.entries.length, { ...created, seqStart: 1700, seqEnd: 1700 },
+    { ...earlier, seqStart: 1710, seqEnd: 1710 }, { ...update, seqStart: 2105, seqEnd: 2105 });
+  assert.equal(await makeReplyHandler()(handle, request(handle)), "pending");
+  assert.equal(handle.sent.length, 1);
+});
+
+test("retires an identified older version after an update without allowing a retry of that version", async () => {
+  const original = entry(13243, "assistant_message", created.item.text);
+  const handle = agent([original]);
+  assert.equal(await makeReplyHandler()(handle, request(handle)), "sent");
+
+  handle.setEpoch("restored");
+  handle.entries[0] = { ...original, seqStart: 1700, seqEnd: 1700 };
+  const oldVersion = request(handle);
+  assert.equal(await makeReplyHandler()(handle, oldVersion), "pending");
+  handle.entries.push(entry(2105, "assistant_message", fenced([data("surface", ["one"], "/value")])));
+  assert.equal(await makeReplyHandler()(handle, oldVersion), "stale");
+  assert.equal(await makeReplyHandler()(handle, request(handle)), "sent");
+  assert.equal(handle.metadata[replyMetadata].previous, undefined);
+});
+
+test("keeps an unidentified reply pending when another surface is updated before the user response", async () => {
+  const sent = entry(13243, "assistant_message", created.item.text);
+  const handle = agent([sent]);
+  const original = request(handle);
+  assert.equal(await makeReplyHandler()(handle, original), "sent");
+
+  handle.setEpoch("restored");
+  const other = entry(1699, "assistant_message", fenced([create("other", [question])]));
+  const originalReplay = { ...sent, seqStart: 1700, seqEnd: 1700 };
+  const otherUpdate = entry(1705, "assistant_message", fenced([data("other", ["one"], "/value")]));
+  const answer = entry(1710, "user_message", original.text);
+  delete answer.item.messageId;
+  handle.entries.splice(0, handle.entries.length, other, originalReplay, otherUpdate, answer);
+  assert.equal(await makeReplyHandler()(handle, request(handle)), "pending");
+  assert.equal(handle.sent.length, 1);
+});
+
+test("keeps a refreshed surface locked when the sent version has no surviving origin", async () => {
+  const handle = agent([entry(13243, "assistant_message", created.item.text)]);
+  const original = request(handle);
+  assert.equal(await makeReplyHandler()(handle, original), "sent");
+
+  handle.setEpoch("restored");
+  const answer = entry(1710, "user_message", original.text);
+  delete answer.item.messageId;
+  handle.entries.splice(0, 1, entry(1700, "assistant_message", created.item.text), answer,
+    entry(2105, "assistant_message", fenced([data("surface", ["one"], "/value")])));
+  assert.equal(await makeReplyHandler()(handle, request(handle)), "pending");
+  assert.equal(handle.sent.length, 1);
+});
+
+test("leaves cross-epoch waiting to the persisted reply record", async () => {
+  const state = createInteraction();
+  const input = request(agent());
+  for (const outcome of ["pending", "unknown", "sent"]) {
+    await state.send(async () => outcome, input, 13243, "old");
+    assert.equal(responsePending(state.snapshot(), 13240, "old"), true);
+    assert.equal(responsePending(state.snapshot(), 2105, "restored"), false);
+  }
 });
 
 test("unlocks after the SDK receives an explicit rejection with a reason", async () => {

@@ -1,18 +1,19 @@
 import { createHash } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { newerHuman, repairMarker, repairMetadata, repairState, repairTargets } from "../shared/repair-state.ts";
+import type { FenceLanguage } from "../shared/settings.ts";
 import { readTimeline, replayTimeline, type RecordedBlock, type TimelineEntry } from "../shared/timeline.ts";
 
 type Agent = Pick<ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>, "id" | "metadata" | "timeline" | "send" | "setMetadata">;
 
-function repairMessage(blocks: RecordedBlock[]) {
+function repairMessage(blocks: RecordedBlock[], fence: FenceLanguage) {
   const details = blocks.flatMap(({ result }) => result.kind === "error"
     ? result.errors.map(({ ordinal, path, reason }) => "- 블록 " + ordinal + " " + path + " — " + reason) : []);
   return [
     repairMarker + " " + JSON.stringify(blocks.map(block => block.key)),
     "직전 답변의 A2UI 블록에 아래 형식 오류가 있다.",
     ...details,
-    "새 답변에 오류가 난 블록의 수정본을 원래 블록 순서대로 한 개씩 다시 써라. 유효했던 블록은 반복하지 마라.",
+    "새 답변에 오류가 난 블록의 수정본을 원래 블록 순서대로 한 개씩 " + fence + " 코드 펜스로 다시 써라. 유효했던 블록은 반복하지 마라.",
   ].join("\n");
 }
 
@@ -25,7 +26,7 @@ function isNewUser(entry: TimelineEntry, after: number) {
   return entry.item.type === "user_message" && entry.seqStart > after && !repairTargets(entry);
 }
 
-export function makeRepairHandler() {
+export function makeRepairHandler(fence: () => FenceLanguage | Promise<FenceLanguage> = () => "a2ui") {
   const running = new Map<string, Promise<void>>();
   return async (agent: Agent, turnId: string | null, completed: boolean) => {
     if (!turnId) return;
@@ -72,7 +73,7 @@ export function makeRepairHandler() {
       }
       if (ownRequest) await save();
       const group = failed[0];
-      const message = repairMessage(group);
+      const message = repairMessage(group, await Promise.resolve().then(fence).catch(() => "a2ui" as const));
       const id = messageId(agent.id, group[0].key);
       let interrupted = false;
       const observation = agent.timeline.subscribe(update => {

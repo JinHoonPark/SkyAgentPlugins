@@ -5,7 +5,7 @@ import { interpolatePieces } from "./interpolation.ts";
 export const catalogId = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 export const messageNames = ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"] as const;
 export const agentUiCatalogId = "urn:agent-ui:catalog:1";
-export const agentUiComponentNames = ["ApprovalCard", "VerdictList", "ComparisonTable", "ResultStatusList", "Diagram"] as const;
+export const agentUiComponentNames = ["ApprovalCard", "VerdictList", "ComparisonTable", "ResultStatusList", "Diagram", "Chart", "StatTiles", "Steps"] as const;
 export const componentNames = ["Column", "Row", "Card", "Text", "Divider", "Button", "ChoicePicker", "CheckBox", ...agentUiComponentNames] as const;
 const catalogs = z.enum([catalogId, agentUiCatalogId]);
 const json = z.json();
@@ -117,6 +117,10 @@ const choiceHints = z.record(z.string(), z.strictObject({
   description: z.string().min(1).optional(),
   recommended: z.boolean().optional(),
 }));
+const chartCategory = z.string().refine(value => value.trim().length > 0, { message: "비어 있지 않은 분류명이 필요하다." });
+const chartPoint = z.strictObject({ x: chartCategory, y: z.number() });
+const chartSeries = z.strictObject({ label: requiredText, points: z.array(chartPoint).min(1) });
+
 const component = z.discriminatedUnion("component", [
   z.strictObject({ ...layout, component: z.literal("Column") }),
   z.strictObject({ ...layout, component: z.literal("Row") }),
@@ -175,6 +179,30 @@ const component = z.discriminatedUnion("component", [
     label: requiredText, status: requiredText, kind: z.enum(["success", "warning", "failure", "info"]),
   })).min(1) }),
   z.strictObject({ ...base, component: z.literal("Diagram"), source: requiredText }),
+  z.strictObject({ ...base, component: z.literal("Chart"), type: z.enum(["bar", "line"]), title: requiredText,
+    unit: requiredText.optional(), highlight: chartCategory.optional(), series: z.array(chartSeries).min(1).max(3),
+  }).superRefine(({ type, series }, ctx) => {
+    if (type === "bar") {
+      if (series.length !== 1) ctx.addIssue({ code: "custom", path: ["series"], message: "막대 차트의 계열은 하나여야 한다." });
+      series[0]?.points.forEach(({ y }, index) => {
+        if (y < 0) ctx.addIssue({ code: "custom", path: ["series", 0, "points", index, "y"], message: "막대 값은 0 이상이어야 한다." });
+      });
+    } else {
+      const points = series[0]?.points;
+      series.slice(1).forEach((entry, index) => {
+        if (entry.points.length !== points?.length || entry.points.some(({ x }, i) => x !== points[i].x)) {
+          ctx.addIssue({ code: "custom", path: ["series", index + 1, "points"], message: "모든 계열의 x 순서가 같아야 한다." });
+        }
+      });
+    }
+  }),
+  z.strictObject({ ...base, component: z.literal("StatTiles"), items: z.array(z.strictObject({
+    value: requiredText, label: requiredText, delta: requiredText.optional(),
+    kind: z.enum(["success", "warning", "failure", "info"]).optional(),
+  })).min(1).max(6) }),
+  z.strictObject({ ...base, component: z.literal("Steps"), items: z.array(z.strictObject({
+    label: requiredText, detail: requiredText.optional(), status: z.enum(["done", "current", "pending", "failed"]),
+  })).min(1) }),
 ]);
 const version = z.literal("1.0");
 const target = { surfaceId: z.string().min(1) };

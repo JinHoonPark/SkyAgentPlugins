@@ -22,6 +22,7 @@ test("keeps the original session request if the registered session hook throws",
     addHook(name, handler) { assert.equal(name, "agent.open.before"); open = handler; return () => {}; },
     on() { return () => {}; },
     handle() {},
+    registerSettings() { return { read: async () => ({ status: "ready", revision: "1", values: { betterPaseoCompat: false } }) }; },
   });
   const malformed = { get appendSystemPrompt() { throw new Error("fixture"); } };
   assert.equal(await open({ request: malformed }), malformed);
@@ -45,7 +46,7 @@ test("documents the extension catalog and each tested component's fields", () =>
 
 test("uses exactly the supported release catalog in schemas and instructions", () => {
   const basic = ["Column", "Row", "Card", "Text", "Divider", "Button", "ChoicePicker", "CheckBox"];
-  const extension = ["ApprovalCard", "VerdictList", "ComparisonTable", "ResultStatusList", "Diagram"];
+  const extension = ["ApprovalCard", "VerdictList", "ComparisonTable", "ResultStatusList", "Diagram", "Chart", "StatTiles", "Steps"];
   const messages = ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"];
   const functions = ["required", "length", "numeric", "email", "formatString", "formatNumber", "formatCurrency",
     "formatDate", "pluralize", "and", "or", "not"];
@@ -107,7 +108,7 @@ test("validates every decision, input, and result example from the injected prom
   const examples = [
     ["decision-1", ["ChoicePicker"]], ["input-1", ["Column", "ChoicePicker", "ApprovalCard", "VerdictList"]],
     ["status-1", ["ResultStatusList"]], ["compare-1", ["Column", "ComparisonTable", "ChoicePicker"]],
-    ["diagram-1", ["Diagram"]],
+    ["diagram-1", ["Diagram"]], ["visual-1", ["Column", "Chart", "StatTiles"]],
   ];
   assert.equal(blocks.length, examples.length);
   for (let i = 0; i < blocks.length; i++) {
@@ -144,4 +145,29 @@ test("diagram guidance and example default to top-down flow", () => {
   const block = segmentAnswer(prompt).filter(part => part.kind === "block")[4];
   const diagram = validateBlock(block, new Map()).surface.components[0];
   assert.match(diagram.source, /^flowchart TD\n/);
+});
+
+
+test("publishes the visual parts and one valid result example in both fence modes", () => {
+  for (const fence of ["a2ui", "ui"]) {
+    const prompt = instructions(fence);
+    assert.match(prompt, /^전용 부품: .*Diagram, Chart, StatTiles, Steps\.$/m);
+    assert.match(prompt, /Chart는 type\(bar 또는 line\), title, series\[\{label,points\[\{x,y\}\]\}\]가 필요하다/);
+    assert.match(prompt, /unit과 highlight는 선택이다/);
+    assert.match(prompt, /bar는 계열이 하나이고 y는 0 이상이다\. line은 계열이 1~3개이고 각 계열의 x 개수와 순서가 같아야 한다/);
+    assert.match(prompt, /StatTiles는 items\[\{value,label,kind\?,delta\?\}\]를 1~6개 쓴다/);
+    assert.match(prompt, /Steps는 items\[\{label,status,detail\?\}\]를 한 개 이상 쓴다/);
+    assert.match(prompt, /status는 done, current, pending, failed 중 하나다/);
+    assert.match(prompt, /수치 비교·추이는 Chart, 핵심 수치 요약은 StatTiles, 순서가 있는 진행 상황은 Steps를 쓴다/);
+    assert.match(prompt, /Chart, StatTiles, Steps는 표시 전용이다\. 같은 UI에 행동 버튼이나 질문·입력을 섞지 않는다/);
+    assert.equal(prompt.split("\n").filter(line => line.startsWith("결과 시각화 —")).length, 1);
+    const example = segmentAnswer(prompt).filter(part => part.kind === "block").at(-1);
+    assert.ok(example.raw.startsWith("```" + fence + "\n"));
+    const parsed = validateBlock(example, new Map());
+    assert.equal(parsed.kind, "create", JSON.stringify(parsed.errors));
+    assert.equal(parsed.id, "visual-1");
+    assert.equal(parsed.surface.catalogId, agentUiCatalogId);
+    assert.deepEqual(parsed.surface.components.map(part => part.component), ["Column", "Chart", "StatTiles"]);
+    assert.equal(parsed.surface.components[1].type, "bar");
+  }
 });

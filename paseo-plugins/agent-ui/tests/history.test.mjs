@@ -45,13 +45,17 @@ test("replays shuffled pages by conversation order and preserves original locati
 
 test("only publishes complete reads and replays after replacement and reconnect", async () => {
   let emit, release, unsubscribed = false;
+  let epoch = "epoch";
   let after = new Promise(resolve => { release = resolve; });
   const store = observeHistory({
     subscribe(callback) {
       emit = event => callback({ event });
       return Object.assign(() => { unsubscribed = true; }, { ready: Promise.resolve() });
     },
-    async refetch(options) { return options.direction === "tail" ? page(latest, true) : after; },
+    async refetch(options) {
+      const result = options.direction === "tail" ? page(latest, true) : await after;
+      return { ...result, epoch, startCursor: { ...result.startCursor, epoch } };
+    },
   });
   await tick();
   assert.equal(store.snapshot(), undefined);
@@ -59,10 +63,12 @@ test("only publishes complete reads and replays after replacement and reconnect"
   await tick();
   const ready = store.snapshot();
   assert.equal(ready.surfaces.get("second"), null);
+  assert.equal(ready.epoch, "epoch");
+  epoch = "restored";
   emit({ type: "replacement" });
   assert.equal(store.snapshot(), undefined);
   await tick();
-  assert.deepEqual(store.snapshot(), ready);
+  assert.deepEqual(store.snapshot(), { ...ready, epoch: "restored" });
   after = Promise.resolve({ ...page(older), error: "fixture failure" });
   emit({ type: "subscription_restored" });
   await tick();
@@ -70,7 +76,7 @@ test("only publishes complete reads and replays after replacement and reconnect"
   after = Promise.resolve(page(older));
   emit({ type: "subscription_restored" });
   await tick();
-  assert.deepEqual(store.snapshot(), ready);
+  assert.deepEqual(store.snapshot(), { ...ready, epoch: "restored" });
   store.close();
   assert.ok(unsubscribed);
 });
@@ -143,9 +149,10 @@ test("tracks the last valid answer end across pages and ignores repair users", a
   const key = history.creationKeys.get("surface");
   const pending = answerState(history, "surface", key);
   assert.equal(pending.answered, false);
+  assert.equal(pending.answerText, undefined);
   assert.equal(history.versions.get("surface").answerEnd, 5);
-  latest.push(entry(7, "user_message", "갱신 뒤 직접 답변"));
+  latest.push(entry(9, "user_message", "나중 메시지"), entry(7, "user_message", "갱신 뒤 직접 답변"));
   history = await load();
-  assert.deepEqual(answerState(history, "surface", key), { version: pending.version, answered: true });
+  assert.deepEqual(answerState(history, "surface", key), { version: pending.version, answered: true, answerText: "갱신 뒤 직접 답변" });
   assert.equal(answerState(history, "surface", "another-origin"), undefined);
 });

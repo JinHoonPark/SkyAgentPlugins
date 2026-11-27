@@ -17,8 +17,12 @@ export function repairTargets(entry: Pick<TimelineEntry, "item">): string[] | un
   } catch { /* malformed header is a regular user message */ }
 }
 
+export function firstHumanAfter(history: SurfaceHistory, seq: number) {
+  return history.users.find(entry => entry.seqStart > seq && !repairTargets(entry));
+}
+
 export function newerHuman(history: SurfaceHistory, seq: number) {
-  return history.users.some(entry => entry.seqStart > seq && !repairTargets(entry));
+  return firstHumanAfter(history, seq) !== undefined;
 }
 
 export function repairDisplay(history: SurfaceHistory, answer: RecordedAnswer, record: RecordedBlock, finalized: RepairState) {
