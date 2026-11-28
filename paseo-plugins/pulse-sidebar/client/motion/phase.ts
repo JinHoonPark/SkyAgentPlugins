@@ -1,4 +1,4 @@
-export const THROBBER_PERIOD_MS = 800;
+export const RUNNING_RING_PERIOD_MS = 800;
 export const PERMISSION_PERIOD_MS = 1600;
 export const SHIMMER_PERIOD_MS = 2400;
 export const SHIMMER_SWEEP_FRACTION = 0.62;

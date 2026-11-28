@@ -29,7 +29,7 @@ export interface SidebarContentProps {
   readonly hostDetails?: ReadonlyMap<string, HostDetails>;
   readonly errorMessage?: string | null;
   readonly onSearchChange: (search: string) => void;
-  readonly onCollapse: (collapseKey: string, collapsed: boolean) => void;
+  readonly onCollapse: (collapseKey: string, collapsed: boolean, hostId: string) => void;
   readonly onAction: (intent: SidebarIntent) => void;
 }
 
@@ -72,7 +72,7 @@ export function SidebarContent({
     const { hostId, id } = activeMenu.row;
     switch (actionId) {
       case "toggle-project":
-        if (activeMenu.kind === "project") onCollapse(activeMenu.row.collapseKey, !activeMenu.row.collapsed);
+        if (activeMenu.kind === "project") onCollapse(activeMenu.row.collapseKey, !activeMenu.row.collapsed, hostId);
         break;
       case "rename-workspace":
         setEditing({ hostId, id });
@@ -115,7 +115,7 @@ export function SidebarContent({
         clock={clock}
         compact={compact}
         menuOpen={menu?.kind === "project" && sameIdentity(menu.row, row)}
-        onToggle={() => onCollapse(row.collapseKey, !row.collapsed)}
+        onToggle={() => onCollapse(row.collapseKey, !row.collapsed, hostId)}
         onCreate={() => onAction({ actionId: "create-workspace", hostId, id })}
         onOpenMenu={() => setMenuTarget({ kind: "project", hostId, id })}
       >
@@ -144,7 +144,7 @@ export function SidebarContent({
       )}
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={{ paddingTop: 2, paddingHorizontal: 6, paddingBottom: 16 }}
+        contentContainerStyle={{ gap: 12, paddingBottom: 16 }}
         keyboardShouldPersistTaps="handled"
       >
         {tree.length === 0 && <EmptySearch query={search} colors={colors} />}
@@ -154,14 +154,14 @@ export function SidebarContent({
             row={row}
             details={hostDetails?.get(row.id)}
             colors={colors}
-            onToggle={() => onCollapse(row.collapseKey, !row.collapsed)}
+            onToggle={row.canCollapse ? () => onCollapse(row.collapseKey, !row.collapsed, row.id) : undefined}
           >
             {row.groups.map((group) => (
               <GroupRow
                 key={group.group}
                 row={group}
                 colors={colors}
-                onToggle={() => onCollapse(group.collapseKey, !group.collapsed)}
+                onToggle={() => onCollapse(group.collapseKey, !group.collapsed, row.id)}
               >
                 {group.projects.map(renderProject)}
               </GroupRow>

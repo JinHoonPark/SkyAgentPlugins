@@ -6,29 +6,36 @@ function setup(platform) {
   const view = createRenderer(platform);
   const { Shimmer } = view.load("client/motion/shimmer.tsx");
   const { useMotionClock } = view.load("client/motion/clock.ts");
-  function App() {
+  function App({ fontSize }) {
     return Shimmer({
       clock: useMotionClock(), baseColor: colors.foregroundMuted, lightColor: colors.foreground,
-      textStyle: { fontSize: 13 }, children: "Main",
+      textStyle: { fontSize }, children: "Main",
     });
   }
-  return { render: () => view.render(App) };
+  return { render: (fontSize = 13) => view.render(App, { fontSize }) };
 }
 
 test("AC29: web shimmer animates a gradient clipped to RN text", () => {
   const { render } = setup("web");
-  const [name] = findAll(render(), ({ type }) => type === "Animated.Text");
-  const style = flattenStyle(name.props.style);
-  assert.equal(textOf(name), "Main");
-  assert.equal(style.backgroundClip, "text");
-  assert.equal(style.WebkitBackgroundClip, "text");
-  assert.match(style.backgroundImage, /^linear-gradient\(90deg,/);
-  assert.deepEqual(style.backgroundPosition.outputRange.slice(0, 3), ["100% 0%", "0% 0%", "0% 0%"]);
+  for (const fontSize of [13.5, 13]) {
+    const [name] = findAll(render(fontSize), ({ type }) => type === "Animated.Text");
+    const style = flattenStyle(name.props.style);
+    assert.equal(textOf(name), "Main");
+    assert.equal(style.fontSize, fontSize);
+    assert.equal(style.backgroundClip, "text");
+    assert.equal(style.WebkitBackgroundClip, "text");
+    assert.match(style.backgroundImage, /^linear-gradient\(90deg,/);
+    assert.deepEqual(style.backgroundPosition.outputRange.slice(0, 3), ["100% 0%", "0% 0%", "0% 0%"]);
+  }
 });
 
 test("AC29: iOS moves and fades the clipped light band at short and long name widths", () => {
   const { render } = setup("ios");
   const clipped = (tree) => findAll(tree, ({ props }) => flattenStyle(props.style).overflow === "hidden")[0];
+  for (const fontSize of [13.5, 13]) {
+    const [name] = findAll(clipped(render(fontSize)), ({ type }) => type === "Text");
+    assert.equal(flattenStyle(name.props.style).fontSize, fontSize);
+  }
   for (const width of [16, 32, 80, 0.5, 48, 64]) {
     clipped(render()).props.onLayout({ nativeEvent: { layout: { width } } });
     const container = clipped(render());

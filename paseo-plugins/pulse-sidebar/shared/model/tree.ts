@@ -10,12 +10,16 @@ import type {
   ActivityGroup, Agent, Host, HostedIdentity, Project, SidebarInput, Workspace,
 } from "./types.ts";
 
-export interface HostRow extends CollapseState {
+interface HostRowBase {
   readonly id: string;
   readonly name: string;
-  readonly isOnline: boolean;
   readonly groups: readonly GroupRow[];
 }
+
+export type HostRow = HostRowBase & (
+  | ({ readonly isOnline: true; readonly canCollapse: true } & CollapseState)
+  | { readonly isOnline: false; readonly canCollapse: false }
+);
 
 export interface GroupRow extends CollapseState {
   readonly group: ActivityGroup;
@@ -122,8 +126,12 @@ function buildProject(
 }
 
 function buildHost(host: Host, context: TreeContext): HostRow | null {
-  const isOnline = host.status === "online";
-  const projects = isOnline ? context.projectsByHost.get(host.id) ?? [] : [];
+  if (host.status !== "online") {
+    if (context.search) return null;
+    return { id: host.id, name: host.name, isOnline: false, canCollapse: false, groups: [] };
+  }
+
+  const projects = context.projectsByHost.get(host.id) ?? [];
   const projectsByGroup: Record<ActivityGroup, ProjectRow[]> = { active: [], inactive: [] };
   for (const project of [...projects].sort(compareProjects)) {
     const result = buildProject(project, context);
@@ -146,7 +154,8 @@ function buildHost(host: Host, context: TreeContext): HostRow | null {
   return {
     id: host.id,
     name: host.name,
-    isOnline,
+    isOnline: true,
+    canCollapse: true,
     ...rowCollapse(context, { kind: "host", hostId: host.id }),
     groups,
   };

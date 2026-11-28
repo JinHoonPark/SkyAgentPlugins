@@ -12,14 +12,52 @@ export const colors = Object.fromEntries([
   "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger",
 ].map((name) => [name, name]));
 
+function createFrameScheduler() {
+  const pending = new Map();
+  let time = 0;
+  let nextId = 0;
+  return {
+    now: () => time,
+    pending: () => pending.size,
+    request(callback) {
+      const id = ++nextId;
+      pending.set(id, callback);
+      return id;
+    },
+    cancel: (id) => pending.delete(id),
+    advance(ms) {
+      time += ms;
+      for (const [id, callback] of Array.from(pending)) {
+        if (pending.delete(id)) callback(time);
+      }
+    },
+  };
+}
+
+function interpolateProgress(input, inputRange, outputRange) {
+  const upper = inputRange.findIndex((point) => point > input);
+  if (upper === 0) return outputRange[0];
+  if (upper < 0) return outputRange.at(-1);
+  const lower = upper - 1;
+  const progress = (input - inputRange[lower]) / (inputRange[upper] - inputRange[lower]);
+  const from = outputRange[lower];
+  const to = outputRange[upper];
+  if (typeof from === "number") return from + progress * (to - from);
+  // Our string ranges animate a leading number and keep the remaining units and coordinates.
+  return from.replace(/^-?\d+(?:\.\d+)?/, (number) =>
+    String(Number(number) + progress * (parseFloat(to) - Number(number))),
+  );
+}
+
 export function createRenderer(platform = "web", additionalModules = {}) {
   const modules = new Map();
   const components = new Map();
   const hostNodes = new Map();
   const focus = [];
-  const animations = [];
   const clocks = [];
+  const frames = createFrameScheduler();
   const pendingEffects = [];
+  let attachedClocks = new Set();
   let current;
   let hookIndex;
 
@@ -72,6 +110,31 @@ export function createRenderer(platform = "web", additionalModules = {}) {
       this.value = value;
       clocks.push(this);
     }
+
+    setValue(value) {
+      this.value = value;
+    }
+
+    stopAnimation() {
+      this.stopTiming?.();
+    }
+  }
+
+  function updateAnimatedViews(tree) {
+    const next = new Set();
+    function collect(value) {
+      if (value === null || typeof value !== "object") return;
+      if (value.clock instanceof Value) next.add(value.clock);
+      else Object.values(value).forEach(collect);
+    }
+    for (const node of findAll(tree, ({ type }) => type === "Animated.View" || type === "Animated.Text")) {
+      collect(node.props.style);
+    }
+    // RN detaches the parent value when the last animated view leaves the graph.
+    for (const clock of attachedClocks) {
+      if (!next.has(clock)) clock.stopAnimation();
+    }
+    attachedClocks = next;
   }
 
   const substitutes = {
@@ -80,20 +143,36 @@ export function createRenderer(platform = "web", additionalModules = {}) {
     "react-native": {
       View: "View", Text: "Text", TextInput: "TextInput", Pressable: "Pressable", ScrollView: "ScrollView",
       Platform: { OS: platform },
+      processColor: (color) => /^#[0-9a-f]{6}$/i.test(color) ? 0xff000000 + Number.parseInt(color.slice(1), 16) : null,
       StyleSheet: { absoluteFillObject: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } },
       Easing: { linear: (value) => value },
       Animated: {
         Value, View: "Animated.View", Text: "Animated.Text",
-        modulo: (clock, modulus) => ({ interpolate: (config) => ({ clock, modulus, ...config }) }),
+        modulo: (clock, modulus) => ({ interpolate: (config) => ({
+          clock, modulus, ...config,
+          read: () => interpolateProgress(clock.value % modulus, config.inputRange, config.outputRange),
+        }) }),
         timing: (clock, config) => ({ clock, config }),
-        loop(timing) {
-          const animation = {
-            timing,
-            start() { this.started = true; },
-            stop() { this.stopped = true; },
+        loop({ clock, config }) {
+          // Model the legacy timing lifecycle so detaching can cancel its pending frame.
+          let frame;
+          let start;
+          function tick(now) {
+            clock.setValue(((now - start) % config.duration) / config.duration * config.toValue);
+            frame = frames.request(tick);
+          }
+          function stop() {
+            frames.cancel(frame);
+            clock.stopTiming = undefined;
+          }
+          return {
+            start() {
+              start = frames.now();
+              clock.stopTiming = stop;
+              frame = frames.request(tick);
+            },
+            stop,
           };
-          animations.push(animation);
-          return animation;
         },
       },
     },
@@ -114,7 +193,9 @@ export function createRenderer(platform = "web", additionalModules = {}) {
       if (specifier.startsWith(".")) return loadFile(resolve(dirname(file), specifier));
       throw new Error(`Unsupported render dependency: ${specifier}`);
     };
-    new Function("require", "module", "exports", outputText)(require, module, module.exports);
+    new Function("require", "module", "exports", "requestAnimationFrame", "cancelAnimationFrame", outputText)(
+      require, module, module.exports, frames.request, frames.cancel,
+    );
     return module.exports;
   }
 
@@ -153,17 +234,21 @@ export function createRenderer(platform = "web", additionalModules = {}) {
 
   return {
     focus,
-    animations,
     clocks,
+    frames,
     load: (path) => loadFile(join(pluginDir, path)),
     render(Component, props) {
       const visited = new Set();
       const [tree] = renderNode(createElement(Component, props), "root", visited);
       cleanup(visited);
+      updateAnimatedViews(tree);
       for (const run of pendingEffects.splice(0)) run();
       return tree;
     },
-    unmount: () => cleanup(),
+    unmount() {
+      updateAnimatedViews(null);
+      cleanup();
+    },
   };
 }
 

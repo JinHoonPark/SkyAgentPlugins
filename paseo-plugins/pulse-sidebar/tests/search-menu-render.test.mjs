@@ -5,15 +5,18 @@ import { colors, createRenderer, findAll, flattenStyle, keyEvent, textOf } from 
 
 const first = (tree, predicate) => findAll(tree, predicate)[0];
 
-test("AC23: renders only the original matching fragment with accent background", () => {
+test("AC23: renders only the original match with accent background and the row font size", () => {
   const view = createRenderer();
   const { HighlightedName } = view.load("client/components/highlighted-name.tsx");
-  const tree = view.render(HighlightedName, {
-    name: "😀/MaIn/tools", match: { start: 3, length: 4 }, colors, color: colors.foreground,
-  });
-  const highlighted = findAll(tree, ({ props }) => flattenStyle(props.style).backgroundColor === colors.accent);
-  assert.deepEqual(highlighted.map(textOf), ["MaIn"]);
-  assert.equal(textOf(tree), "😀/MaIn/tools");
+  for (const fontSize of [13.5, 13]) {
+    const tree = view.render(HighlightedName, {
+      name: "😀/MaIn/tools", match: { start: 3, length: 4 }, colors, color: colors.foreground, fontSize,
+    });
+    const highlighted = findAll(tree, ({ props }) => flattenStyle(props.style).backgroundColor === colors.accent);
+    assert.deepEqual(highlighted.map(textOf), ["MaIn"]);
+    assert.equal(flattenStyle(highlighted[0].props.style).fontSize, fontSize);
+    assert.equal(textOf(tree), "😀/MaIn/tools");
+  }
 });
 
 test("AC23: displays the query in the no-match message", () => {

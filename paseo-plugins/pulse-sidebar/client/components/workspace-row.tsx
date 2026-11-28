@@ -1,13 +1,11 @@
-import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, View } from "react-native";
 import type { ViewStyle } from "react-native";
 import type { WorkspaceRow as WorkspaceModel } from "../../shared/model/tree.ts";
 import type { MotionClock } from "../motion/clock.ts";
-import { Throbber } from "../motion/throbber.tsx";
-import { getRunningColor, type SidebarColors } from "../theme.ts";
+import type { SidebarColors } from "../theme.ts";
 import { HighlightedName } from "./highlighted-name.tsx";
 import { InlineRename } from "./inline-rename.tsx";
-import { RowButton, useRowHover } from "./row-controls.tsx";
+import { RowButton, RowTypeIcon, useRowHover, WORKSPACE_INSET } from "./row-controls.tsx";
 import { StatusMark } from "./status-mark.tsx";
 
 interface WorkspaceRowProps {
@@ -24,12 +22,12 @@ interface WorkspaceRowProps {
 export function WorkspaceRow({ row, colors, clock, compact, menuOpen, onOpen, onOpenMenu, rename }: WorkspaceRowProps) {
   const hover = useRowHover();
   const emphasize = row.status?.display.emphasizeName;
-  const icon = row.isRunning ? <Throbber clock={clock} color={getRunningColor(colors)} /> : (
-    <Icon name="GitBranch" size={14} color={colors.foregroundMuted} />
-  );
+  const nameColor = row.isSelected || emphasize ? colors.foreground : colors.foregroundMuted;
+  const runningClock = row.isRunning ? clock : undefined;
+  const icon = <RowTypeIcon icon="GitBranch" colors={colors} clock={runningClock} />;
   const primaryStyle: ViewStyle = {
-    flex: 1, minWidth: 0, height: "100%", paddingLeft: 44,
-    flexDirection: "row", alignItems: "center", gap: 7,
+    flex: 1, minWidth: 0, height: "100%", paddingLeft: WORKSPACE_INSET,
+    flexDirection: "row", alignItems: "center",
   };
   const mark = row.status && (
     <View style={{ paddingHorizontal: 4 }}>
@@ -65,8 +63,9 @@ export function WorkspaceRow({ row, colors, clock, compact, menuOpen, onOpen, on
           {icon}
           <HighlightedName
             name={row.name} match={row.match} colors={colors}
-            color={row.isSelected || emphasize ? colors.foreground : colors.foregroundMuted}
-            weight={emphasize ? "600" : undefined} clock={row.isRunning ? clock : undefined}
+            color={nameColor}
+            fontSize={13} weight={emphasize ? "600" : "400"}
+            shimmer={runningClock ? { clock: runningClock, baseColor: nameColor } : undefined}
           />
           <View style={{ flex: 1 }} />
           {mark}

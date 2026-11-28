@@ -105,7 +105,40 @@ test("AC17: retains host order and suppresses all groups from non-online hosts",
 
   assert.deepEqual(rows.map(({ id }) => id), statuses);
   assert.deepEqual(rows.map(({ isOnline }) => isOnline), [false, true, false, false, false]);
+  assert.deepEqual(rows.map(({ canCollapse }) => canCollapse), [false, true, false, false, false]);
   assert.deepEqual(rows.map(({ groups }) => groups.length), [0, 1, 0, 0, 0]);
+});
+
+test("AC17: offline hosts do not read collapse values and reconnect with stored or default state", () => {
+  const target = { kind: "host", hostId: "host" };
+  const { collapseKey } = getCollapseState({ status: "loading" }, target);
+  const values = Object.freeze({ [collapseKey]: true });
+  const settings = { status: "ready", revision: "rev", values };
+  const [initial] = buildSidebarTree(input({ settings }));
+  assert.equal(initial.collapsed, true);
+
+  let reads = 0;
+  const monitoredValues = new Proxy(values, {
+    get(document, key) {
+      if (key === collapseKey) reads++;
+      return document[key];
+    },
+  });
+  const [offline] = buildSidebarTree(input({
+    hosts: [host("host", "offline")], settings: { ...settings, values: monitoredValues },
+  }));
+  assert.equal(offline.canCollapse, false);
+  assert.equal("collapseKey" in offline, false);
+  assert.equal("collapsed" in offline, false);
+  assert.equal(reads, 0);
+  assert.deepEqual(values, { [collapseKey]: true });
+
+  const reconnected = buildSidebarTree(input({
+    hosts: [host(), host("other")], settings,
+  }));
+  assert.deepEqual(reconnected.map(({ canCollapse, collapsed }) => [canCollapse, collapsed]), [
+    [true, true], [true, false],
+  ]);
 });
 
 test("AC21: keeps matching branches, all children of matching projects and their original activity group", () => {

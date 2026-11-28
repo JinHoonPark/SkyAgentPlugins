@@ -40,7 +40,7 @@ function PulseSidebar({ active, navigation, theme, layout }: PluginSidebarViewPr
   const paseo = usePaseo();
   const { model, subscriptions } = useSnapshotSubscriptions();
   const { turnsByHost, subscriptions: turnSubscriptions } = useActiveTurnSubscriptions(model.hosts);
-  const { settings, onCollapse } = useDeviceCollapse();
+  const { settings, onCollapse } = useDeviceCollapse(model.hosts);
   const nowMs = useReclassificationClock();
   const [search, setSearch] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
