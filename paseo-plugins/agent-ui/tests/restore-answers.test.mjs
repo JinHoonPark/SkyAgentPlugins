@@ -5,12 +5,33 @@ import { appendToComposer } from "../client/composer.ts";
 import { displayInputValue, inputValue, setApproval, setInput, setVerdict } from "../client/input-state.ts";
 import { composeAnswer } from "../shared/answer.ts";
 import { surfaceTree } from "../shared/surface-tree.ts";
+import { answerState } from "../shared/answer-state.ts";
+import { replayTimeline } from "../shared/timeline.ts";
+import { create, entry, fenced } from "./fixtures/a2ui.mjs";
+import { expressFence, expressQuestion } from "./fixtures/express.mjs";
 
 const examples = ["1. 질문 카드로 감싸기", "2. 항목을 행으로 바꾸기", "3. 선택지를 붙은 버튼 묶음으로", "4. 판정 여부 표시", "5. 하단 카운터 문구 정리"];
 const picker = (id, label, labels, variant = "multipleSelection", value = []) => ({
   id, component: "ChoicePicker", label, variant, value, options: labels.map((text, index) => ({ label: text, value: String(index) })),
 });
 const check = (id, value) => ({ id, component: "CheckBox", label: id, value });
+
+test("restores the sent choice after an Express creation or a JSON-to-Express update", () => {
+  const id = "mixed";
+  const jsonCreate = fenced([create(id, [picker("root", "고를까요?", ["안"], "mutuallyExclusive")])]);
+  const expressUpdate = expressFence('surface("mixed", update=true)\n$/note = "변경"', "ui");
+  for (const [source, value] of [[expressFence(expressQuestion(id)), "one"], [jsonCreate + expressUpdate, "0"]]) {
+    const message = "고를까요? → 안";
+    const history = replayTimeline([entry(1, "assistant_message", source), entry(2, "user_message", message)], true);
+    const status = answerState(history, id, history.creationKeys.get(id));
+    assert.equal(status.answered, true);
+    assert.equal(status.answerText, message);
+    const surface = history.surfaces.get(id);
+    const root = surfaceTree(surface, history.questionVersions.get(id));
+    const restored = restoreAnswers(root, surface.data, new Map(), status.answerText);
+    assert.deepEqual(inputValue(root, surface.data, restored).value, [value]);
+  }
+});
 
 test("restores the four choices from the reported answer after rebuilding the tree", () => {
   const data = {};

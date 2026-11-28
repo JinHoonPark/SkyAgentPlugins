@@ -3,8 +3,11 @@ import { childIds, isQuestion, messageNames, messageSchemas, pathParts, unsuppor
 import { evaluateExpression, readValue, resolvePath, TemplateEvaluationError, type Scope } from "./evaluate.ts";
 import type { AnswerBlock } from "./segment.ts";
 import { parseFlowchart } from "./flowchart.ts";
+import { expressCatalog } from "./express-catalog.ts";
+import { Catalog, ExpressCompiler, ExpressSyntaxError, ExpressValidationError } from "./vendor/a2ui-express.js";
 
 export type BlockError = { ordinal: number; path: string; reason: string };
+export const formatBlockError = ({ path, reason }: BlockError) => path + " — " + reason;
 export type BlockResult =
   | { kind: "error"; errors: BlockError[] }
   | { kind: "create" | "update"; id: string; surface: Surface | null };
@@ -45,15 +48,182 @@ function updateData(data: Json, keys: readonly string[], value: Json): Json | un
 
 function utf8Size(text: string) {
   let size = 0;
-  for (const char of text) {
-    const code = char.codePointAt(0)!;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.codePointAt(index)!;
     size += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (code >= 0x10000) index++;
   }
   return size;
 }
 
 function issuePath(keys: PropertyKey[]) {
   return keys.map(key => typeof key === "number" ? "[" + key + "]" : "." + String(key)).join("");
+}
+
+class ExpressBlockRuleError extends Error {
+  readonly path: string;
+  constructor(message: string, path = "$") {
+    super(message);
+    this.path = path;
+  }
+}
+
+class BlockCompiler extends ExpressCompiler {
+  override buildUnits(...args: Parameters<ExpressCompiler["buildUnits"]>) {
+    const units = super.buildUnits(...args);
+    const ids = new Set<string>();
+    for (const unit of units) {
+      if ((unit.kind === "scope" && !unit.scope.hasSurfaceDirective) || (unit.kind === "call" && !unit.scope)) {
+        throw new ExpressBlockRuleError("Express 블록에 surface 선언이 필요하다.");
+      }
+      if (unit.kind === "scope") ids.add(unit.scope.surfaceId);
+      if (unit.kind === "delete") ids.add(unit.surfaceId);
+    }
+    if (!ids.size) throw new ExpressBlockRuleError("Express 블록에 surface 선언이 필요하다.");
+    if (ids.size > 1) throw new ExpressBlockRuleError("한 블록에서 같은 UI 식별자만 사용한다.");
+    const [header, deletion] = units;
+    if (units.length === 2 && header.kind === "scope" && deletion.kind === "delete" &&
+        header.scope.update && header.scope.rawExtensions === undefined &&
+        !Object.keys(header.scope.rawSymbols).length && !Object.keys(header.scope.dataPathAssignments).length) {
+      // A ui fence needs a surface header even for a standalone deletion.
+      return [deletion];
+    }
+    return units;
+  }
+}
+
+const compiler = new BlockCompiler(Catalog.fromJson(expressCatalog, "v1.0", agentUiCatalogId), "v1.0");
+
+function compileMessages(body: string) {
+  return compiler.compile(body).map(message => {
+    const payload = "createSurface" in message ? message.createSurface
+      : "updateComponents" in message ? message.updateComponents : undefined;
+    for (const part of payload?.components ?? []) {
+      if (Object.hasOwn(part, "@catalogId")) {
+        throw new ExpressBlockRuleError("부품별 catalogId는 지원하지 않는다. 화면의 통합 카탈로그를 사용한다.", part.id + ".catalogId");
+      }
+    }
+    if ("createSurface" in message && !Object.hasOwn(message.createSurface, "dataModel")) {
+      return { ...message, createSurface: { ...message.createSurface, dataModel: {} } };
+    }
+    return message;
+  });
+}
+
+type Compilation =
+  | { messages: ReturnType<typeof compileMessages>; messageBytes: number }
+  | { path: string; reason: string };
+
+const maxCachedBlocks = 1_000;
+const maxCachedSourceBytes = 8 * 1024 * 1024;
+const compiledBlocks = new Map<string, { compilation: Compilation; sourceBytes: number }>();
+let cachedSourceBytes = 0;
+
+function freezeTree(value: unknown): void {
+  if (value && typeof value === "object") {
+    Object.freeze(value);
+    for (const child of Object.values(value)) freezeTree(child);
+  }
+}
+
+function readCompilation(body: string): Compilation {
+  const cached = compiledBlocks.get(body);
+  if (cached) {
+    compiledBlocks.delete(body);
+    compiledBlocks.set(body, cached);
+    return cached.compilation;
+  }
+
+  let compilation: Compilation;
+  try {
+    const messages = compileMessages(body);
+    const messageBytes = utf8Size(JSON.stringify(messages));
+    // The validator reads these messages and Zod creates independent values for the result.
+    freezeTree(messages);
+    compilation = { messages, messageBytes };
+  } catch (error) {
+    if (error instanceof ExpressBlockRuleError) {
+      compilation = { path: error.path, reason: error.message };
+    } else {
+      const diagnostic = error instanceof Error && error.cause instanceof ExpressSyntaxError ? error.cause : error;
+      const reason = diagnostic instanceof ExpressSyntaxError ? "Express 문법이 올바르지 않다."
+        : error instanceof ExpressValidationError ? "Express 부품 또는 속성을 검증할 수 없다." : "Express 블록을 컴파일할 수 없다.";
+      compilation = { path: compilerErrorPath(body, diagnostic),
+        reason: reason + " " + (error instanceof Error ? error.message : String(error)) };
+    }
+  }
+
+  const sourceBytes = utf8Size(body);
+  if (sourceBytes > maxCachedSourceBytes) return compilation;
+  while (compiledBlocks.size >= maxCachedBlocks || cachedSourceBytes + sourceBytes > maxCachedSourceBytes) {
+    const [oldest, entry] = compiledBlocks.entries().next().value!;
+    compiledBlocks.delete(oldest);
+    cachedSourceBytes -= entry.sourceBytes;
+  }
+  compiledBlocks.set(body, { compilation, sourceBytes });
+  cachedSourceBytes += sourceBytes;
+  return compilation;
+}
+
+export function compileExpressBlock(body: string) {
+  const compilation = readCompilation(body);
+  if ("reason" in compilation) throw new Error(compilation.reason);
+  return compilation.messages;
+}
+
+function compilerErrorPath(body: string, error: unknown): string {
+  if (error instanceof ExpressSyntaxError) return "줄 " + error.line + ":" + error.column;
+  if (!(error instanceof ExpressValidationError)) return "$";
+  const enumChoice = / is not a valid enum choice for property '([^']+)' of component '([^']+)'\./.exec(error.message);
+  const prop = "propName" in error && typeof error.propName === "string" ? error.propName : enumChoice?.[1];
+  const component = "compName" in error && typeof error.compName === "string" ? error.compName : enumChoice?.[2];
+  if (!component || !prop) return "$";
+  try {
+    const statements = compiler.parseStatements(body, true);
+    const targets: (string | undefined)[] = [];
+    const visit = (node: unknown, id?: string) => {
+      if (!node || typeof node !== "object") return;
+      if ("kind" in node && node.kind === "call" && "name" in node && node.name === component) {
+        const kwargs = "kwargs" in node ? node.kwargs as { id?: unknown } : undefined;
+        targets.push(id && (typeof kwargs?.id === "string" ? kwargs.id : id));
+      }
+      for (const value of Object.values(node)) visit(value);
+    };
+    for (const statement of statements) {
+      if (statement[0] === "ASSIGN") visit(statement[2], statement[1].startsWith("$") ? undefined : statement[1]);
+      else visit(statement[1]);
+    }
+    if (targets.length === 1 && targets[0]) return targets[0] + "." + prop;
+  } catch {
+    return "$";
+  }
+  return "$";
+}
+
+function expressErrorPath(path: string, messages: unknown[]) {
+  const match = /^\$\[(\d+)\](?:\.([^.\[]+))?(.*)$/.exec(path);
+  if (!match) return path;
+  const [, index, key, tail] = match;
+  const item = messages[Number(index)] as Partial<Record<typeof messageNames[number], {
+    components?: { id?: string }[]; path?: string;
+  }>>;
+  const name = messageNames.find(name => name === key && item?.[name]);
+  if (!name) {
+    const operation = Object.keys(item ?? {}).filter(field => field !== "version");
+    return operation.length === 1 ? operation[0] : "$";
+  }
+  const payload = item[name];
+  const part = /^\.components\[(\d+)\](.*)$/.exec(tail);
+  if (part) {
+    const id = payload?.components?.[Number(part[1])]?.id;
+    return typeof id === "string" ? id + part[2] : name;
+  }
+  if (name === "updateDataModel" && (tail === ".path" || tail === ".value")) {
+    const pointer = payload?.path ?? "/";
+    return "$" + (pointer.startsWith("/") ? pointer : "/" + pointer);
+  }
+  if (tail === ".dataModel") return "$/";
+  return name;
 }
 
 function usesFormatString(value: Json | undefined): boolean {
@@ -113,12 +283,14 @@ function templateFields(part: Component) {
       });
       break;
     case "ResultStatusList":
+      check(part.title, "title");
       part.items.forEach(({ label, status }, i) => {
         required(label, ["items", i, "label"]);
         required(status, ["items", i, "status"]);
       });
       break;
     case "Diagram":
+      check(part.title, "title");
       required(part.source, ["source"], "diagram");
       break;
     case "Chart":
@@ -127,6 +299,7 @@ function templateFields(part: Component) {
       part.series.forEach(({ label }, index) => required(label, ["series", index, "label"]));
       break;
     case "StatTiles":
+      check(part.title, "title");
       part.items.forEach(({ value, label, delta }, index) => {
         required(value, ["items", index, "value"]);
         required(label, ["items", index, "label"]);
@@ -134,6 +307,7 @@ function templateFields(part: Component) {
       });
       break;
     case "Steps":
+      check(part.title, "title");
       part.items.forEach(({ label, detail }, index) => {
         required(label, ["items", index, "label"]);
         if (detail !== undefined) required(detail, ["items", index, "detail"]);
@@ -216,10 +390,20 @@ export function validateBlock(block: AnswerBlock, known: ReadonlyMap<string, Sur
     return { kind: "error", errors };
   };
   if (!block.closed) return fail("$", "UI 블록 펜스가 닫히지 않았다.");
+  const express = block.format === "express";
   let raw: unknown;
-  try { raw = JSON.parse(block.body); } catch { return fail("$", "JSON 문법이 올바르지 않다."); }
-  if (!Array.isArray(raw) || !raw.length) return fail("$", "메시지가 하나 이상 든 JSON 배열이 필요하다.");
-  if (utf8Size(JSON.stringify(raw)) > 65_536) return fail("$", "직렬화 크기가 64 KiB를 넘는다.");
+  let messageBytes: number | undefined;
+  if (express) {
+    const compilation = readCompilation(block.body);
+    if ("reason" in compilation) return fail(compilation.path, compilation.reason);
+    raw = compilation.messages;
+    messageBytes = compilation.messageBytes;
+  } else {
+    try { raw = JSON.parse(block.body); } catch { return fail("$", "JSON 문법이 올바르지 않다."); }
+  }
+  if (!Array.isArray(raw) || !raw.length) return fail("$", express
+    ? "Express 블록에 UI 메시지가 하나 이상 필요하다." : "메시지가 하나 이상 든 JSON 배열이 필요하다.");
+  if ((messageBytes ?? utf8Size(JSON.stringify(raw))) > 65_536) return fail("$", "직렬화 크기가 64 KiB를 넘는다.");
 
   const addIssue = (issue: z.ZodIssue, prefix: string, input: unknown) => {
     const path = prefix + issuePath(issue.path);
@@ -354,7 +538,8 @@ export function validateBlock(block: AnswerBlock, known: ReadonlyMap<string, Sur
       return field + ".components" + (index < 0 ? "" : "[" + index + "]" + issuePath(path));
     });
   }
-  if (errors.length) return { kind: "error", errors };
+  if (errors.length) return { kind: "error", errors: express
+    ? errors.map(issue => ({ ...issue, path: expressErrorPath(issue.path, raw) })) : errors };
   if (applied) onChanges?.(applied);
   return { kind: created ? "create" : "update", id: id!, surface: surface ?? null };
 }

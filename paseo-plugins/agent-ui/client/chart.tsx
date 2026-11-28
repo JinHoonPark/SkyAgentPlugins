@@ -107,8 +107,7 @@ function Lines({ series, colors, data, scope }: { series: Chart["series"]; color
 }
 
 export function ChartView({ part, colors, data, scope }: { part: Chart; colors: PartColors; data: Json; scope: Scope }) {
-  return <View style={{ gap: 10, minWidth: 0 }}>
-    <Text selectable style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>{display(part.title, data, scope)}</Text>
+  return <View style={{ minWidth: 0 }}>
     {part.type === "bar" ? <Bars points={part.series[0].points} highlight={part.highlight} colors={colors} />
       : <Lines {...{ colors, data, scope }} series={part.series} />}
   </View>;

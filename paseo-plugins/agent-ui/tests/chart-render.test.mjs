@@ -25,7 +25,9 @@ function chartAtWidth(type, width) {
   const exports = {};
   loadChart(name => modules[name], exports);
   const part = { type, title: "회귀 확인", series: [{ label: "처리량", points }] };
-  const [, body] = React.Children.toArray(exports.ChartView({ part, colors, data: {}, scope: [] }).props.children);
+  const children = React.Children.toArray(exports.ChartView({ part, colors, data: {}, scope: [] }).props.children);
+  assert.equal(children.length, 1, "the chart body renders only the plot");
+  const [body] = children;
   return body.type(body.props);
 }
 

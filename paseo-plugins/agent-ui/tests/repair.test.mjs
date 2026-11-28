@@ -7,6 +7,8 @@ import { blockDisplay } from "../client/transform.ts";
 import { repairDisplay, repairMarker, repairMetadata, repairTargets } from "../shared/repair-state.ts";
 import { replayTimeline } from "../shared/timeline.ts";
 import { makeRepairHandler } from "../server/repair.ts";
+import { formatBlockError } from "../shared/validate.ts";
+import { expressFence, expressSamples } from "./fixtures/express.mjs";
 
 const bad = fenced([{ ...create(), version: "0.9" }]);
 const bad2 = fenced([create("other", [text("bad", "missing-root")])]);
@@ -62,6 +64,29 @@ test("a user message appearing between validation and send suppresses repair", a
   await makeRepairHandler()(agent, "original", true);
   assert.equal(agent.sends.length, 0);
   assert.deepEqual(decisions(agent), ["failed"]);
+});
+
+test("requests mixed repairs by format and ordinal and preserves valid blocks in both modes", async () => {
+  for (const [language, tag] of [["a2ui", "a2ui-express"], ["ui", "ui"]]) {
+    const source = bad + fenced([create("valid")]) + expressFence(expressSamples.unknownProperty, tag);
+    const agent = harness(base(source));
+    const repair = makeRepairHandler(async () => language);
+    await repair(agent, "original", true);
+    assert.equal(agent.sends.length, 1);
+    const { answers } = replayTimeline(agent.entries);
+    const [json, valid, express] = answers[0].blocks;
+    const message = agent.sends[0].message;
+    assert.deepEqual(repairTargets(agent.entries[2]), [json.key, express.key]);
+    assert.ok(message.includes("- 블록 3 " + formatBlockError(express.result.errors[0])));
+    assert.ok(message.includes("- 블록 1 JSON — " + language + " 코드 펜스"));
+    assert.ok(message.includes("- 블록 3 Express — " + tag + " 코드 펜스"));
+    assert.ok(!message.includes(valid.key));
+    assert.deepEqual(decisions(agent), ["checking", "checking"]);
+    agent.entries.push(entry(4, "assistant_message", fenced([create()]) + expressFence(expressSamples.create, tag), "repair"));
+    await repair(agent, "repair", true);
+    assert.deepEqual(decisions(agent), ["repaired", "repaired"]);
+    assert.equal(agent.sends.length, 1);
+  }
 });
 
 test("renders successful correction at its own position and keeps a failed rewrite visible at both positions", async () => {

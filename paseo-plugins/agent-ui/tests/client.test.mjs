@@ -11,8 +11,19 @@ import { tableColumnWidths } from "../client/table-widths.ts";
 import { statusColor } from "../client/status-color.ts";
 import { collectAnswers } from "../client/answers.ts";
 import { actionDisabled, createInteraction } from "../client/respond.ts";
+import { formatBlockError } from "../shared/validate.ts";
+import { expressFence, expressSamples } from "./fixtures/express.mjs";
 
 const render = (text, phase) => transformAnswer({ item: { type: "assistant_message", text, messageId: "id" }, phase });
+test("the rendered Express row retains the shared repair diagnostic through replay", () => {
+  const source = expressFence(expressSamples.unknownProperty);
+  const [row] = render(source, "complete").items;
+  const history = replayTimeline([entry(1, "assistant_message", source)]);
+  const [record] = history.answers[0].blocks;
+  assert.equal(row.data.ordinal, record.block.ordinal);
+  assert.equal(row.data.raw, record.block.raw);
+  assert.match(formatBlockError(record.result.errors[0]), /^root\.extra — Express 부품.*not a valid property/);
+});
 test("transforms streaming and completed blocks in place and preserves plain answers", () => {
   const first = fenced([create("first")]);
   const second = fenced([create("second")]);

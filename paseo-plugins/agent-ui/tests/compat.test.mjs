@@ -9,6 +9,7 @@ import { answerSettings, fenceLanguage, readFenceLanguage, settingsHint } from "
 import { isA2uiBody, segmentAnswer } from "../shared/segment.ts";
 import { replayTimeline } from "../shared/timeline.ts";
 import { validateBlock } from "../shared/validate.ts";
+import { expressFence, expressSamples } from "./fixtures/express.mjs";
 
 const fence = "```";
 const ui = value => fence + "ui\n" + (typeof value === "string" ? value : JSON.stringify(value)) + "\n" + fence + "\n";
@@ -32,17 +33,17 @@ test("the settings description points to the Better Paseo option", () => {
   assert.ok(settingsHint.includes("Messages > Let genui render interactive replies"));
 });
 
-test("off mode keeps the original a2ui prompt; on mode uses only ui fences with the same JSON", () => {
+test("both modes teach the same Express bodies in the selected fence", () => {
   const off = instructions("a2ui");
   const on = instructions("ui");
   assert.equal(off, instructions());
   assert.doesNotMatch(off, /```ui/);
   const openings = prompt => prompt.split("\n").filter(line => /^ {0,3}(`{3,}|~{3,})\S/.test(line));
-  assert.deepEqual([...new Set(openings(off))], ["```a2ui"]);
+  assert.deepEqual([...new Set(openings(off))], ["```a2ui-express"]);
   assert.deepEqual([...new Set(openings(on))], ["```ui"]);
   assert.match(on, /마지막 답변에 ui 코드 펜스/);
-  assert.match(on, /펜스 언어는 정확히 ui 한 단어만 쓴다/);
-  assert.match(on, /UI 블록\(ui 코드 펜스\)을 쓰지 않는다/);
+  assert.match(on, /펜스 안에 Express 문장을 쓴다/);
+  assert.match(on, /UI 블록을 쓰지 않는다/);
   const bodies = prompt => blocks(prompt).map(block => block.body);
   assert.deepEqual(bodies(on), bodies(off));
   const known = new Map();
@@ -51,7 +52,7 @@ test("off mode keeps the original a2ui prompt; on mode uses only ui fences with 
     assert.equal(result.kind, "create", JSON.stringify(result.errors));
     known.set(result.id, result.surface);
   }
-  assert.equal(known.size, 6);
+  assert.equal(known.size, 7);
 });
 
 test("the session hook follows the saved setting and falls back to a2ui", async () => {
@@ -151,4 +152,15 @@ test("repair asks for the fence selected by the setting", async () => {
     assert.match(sends[0], new RegExp("한 개씩 " + language + " 코드 펜스로 다시 써라"));
     assert.match(sends[0], /블록 1 \$\[0\]\.version/);
   }
+});
+
+test("changing the prompt mode preserves all stored JSON and Express blocks", () => {
+  const stored = fenced([create("legacy")]) + ui([create("legacy-ui")]) +
+    expressFence(expressSamples.create) + expressFence(expressSamples.update, "ui");
+  const entries = [entry(1, "assistant_message", stored)];
+  const before = replayTimeline(entries);
+  assert.match(instructions(fenceLanguage({ betterPaseoCompat: true })), /마지막 답변에 ui 코드 펜스/);
+  assert.deepEqual(replayTimeline(entries), before);
+  assert.deepEqual(before.answers[0].blocks.map(({ block }) => block.format), ["json", "json", "express", "express"]);
+  assert.equal(before.surfaces.get("main").data.label, "변경");
 });

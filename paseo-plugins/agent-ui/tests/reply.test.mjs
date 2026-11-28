@@ -8,6 +8,7 @@ import { answerState, replyLock, replyMetadata, unresolvedReplies } from "../sha
 import { sendReply } from "../shared/rpc.ts";
 import { replayTimeline } from "../shared/timeline.ts";
 import { create, data, entry, fenced, remove } from "./fixtures/a2ui.mjs";
+import { expressFence, expressQuestion } from "./fixtures/express.mjs";
 
 const question = { id: "root", component: "ChoicePicker", label: "고를까요?", value: [],
   options: [{ label: "안", value: "one" }] };
@@ -121,6 +122,31 @@ test("stores the current epoch and refuses the same unanswered reply on a new ha
   assert.deepEqual(pending, { after: 2, messageId: handle.sent[0].messageId, epoch: "test",
     surfaceId: "surface", originKey: input.originKey, text: input.text,
     answerOrigin: { messageId: created.item.messageId, ordinal: 1 } });
+});
+
+test("mixed-format replies lock the current epoch and only the unconfirmed question after replacement", async () => {
+  const opening = fenced([create("note")]) + expressFence(expressQuestion("surface"), "ui");
+  const handle = agent([entry(20, "assistant_message", opening, "original", "mixed")]);
+  const send = makeReplyHandler();
+  const input = request(handle);
+  assert.deepEqual(await Promise.all([send(handle, input), send(handle, input)]), ["sent", "pending"]);
+  assert.equal(handle.sent.length, 1);
+  const sent = handle.metadata[replyMetadata];
+  assert.deepEqual(sent.answerOrigin, { messageId: "mixed", ordinal: 2 });
+  handle.setEpoch("restored");
+  handle.entries.splice(0, 1, entry(120, "assistant_message", opening, "restored", "mixed"),
+    entry(121, "assistant_message", fenced([create("new", [question])])));
+  const remaining = unresolvedReplies(replayTimeline(handle.entries), "restored", sent);
+  assert.equal(replyLock(remaining, "restored", "surface"), "surface");
+  assert.equal(replyLock(remaining, "restored", "new"), undefined);
+  assert.equal(await send(handle, request(handle)), "pending");
+
+  const response = entry(122, "user_message", input.text);
+  response.item.clientMessageId = sent.messageId;
+  handle.entries.push(response);
+  const history = replayTimeline(handle.entries);
+  assert.deepEqual(unresolvedReplies(history, "restored", sent), []);
+  assert.equal(answerState(history, "surface", history.creationKeys.get("surface")).answered, true);
 });
 
 test("unscoped legacy records outside the replayed sequence range do not block a new question", async () => {

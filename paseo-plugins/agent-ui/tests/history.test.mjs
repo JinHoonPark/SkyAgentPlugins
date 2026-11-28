@@ -4,6 +4,9 @@ import { create, components, data, entry, fenced, remove, text } from "./fixture
 import { findBlock, readTimeline, replayTimeline } from "../shared/timeline.ts";
 import { observeHistory } from "../client/history.ts";
 import { answerState } from "../shared/answer-state.ts";
+import { surfaceTree } from "../shared/surface-tree.ts";
+import { inputValue, reconcileInputs, setInput } from "../client/input-state.ts";
+import { expressFence, expressQuestion } from "./fixtures/express.mjs";
 
 const answer = (seq, value) => entry(seq, "assistant_message", fenced(value));
 const page = (entries, hasOlder = false) => ({
@@ -21,6 +24,39 @@ const latest = [
 const older = [answer(4, [components("first", [text("갱신")])]), answer(3, [create("second")]),
   first, entry(1, "user_message", "질문")];
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("replays mixed blocks in order with stable row keys, question versions and selections", () => {
+  for (const expressFirst of [false, true]) {
+    const choice = { id: "root", component: "ChoicePicker", label: "고를까요?", value: [],
+      options: [{ label: "안", value: "one" }] };
+    const jsonCreate = fenced([create("mixed", [choice])]);
+    const jsonUpdate = fenced([data("mixed", "변경", "/note")]);
+    const expressCreate = expressFence(expressQuestion("mixed"));
+    const expressUpdate = expressFence('surface("mixed", update=true)\n$/note = "변경"', "ui");
+    const [opening, update] = expressFirst ? [expressCreate, jsonUpdate] : [jsonCreate, expressUpdate];
+    const before = replayTimeline([entry(2, "assistant_message", opening)], true);
+    const mixed = { ...entry(2, "assistant_message", opening + update), seqEnd: 3 };
+    const history = replayTimeline([mixed], true);
+    const [created, updated] = history.answers[0].blocks;
+    assert.deepEqual([created.result.kind, updated.result.kind], ["create", "update"]);
+    assert.deepEqual([created.key, updated.key], [[mixed.turnId, 2, 1], [mixed.turnId, 2, 2]].map(key => JSON.stringify(key)));
+    assert.equal(history.versions.get("mixed").key, JSON.stringify([updated.key, mixed.item.messageId, 3]));
+    assert.equal(history.creationKeys.get("mixed"), created.key);
+    for (const [ordinal, raw, record] of [[1, opening, created], [2, update, updated]]) {
+      assert.equal(findBlock(history, { messageId: mixed.item.messageId, ordinal, raw }, new Date()).block, record);
+      assert.equal(findBlock(history, { messageId: mixed.item.messageId, ordinal: 3 - ordinal, raw }, new Date()), undefined);
+    }
+    const old = before.surfaces.get("mixed");
+    const current = history.surfaces.get("mixed");
+    assert.deepEqual(current.data, { note: "변경" });
+    assert.deepEqual(before.questionVersions.get("mixed"), history.questionVersions.get("mixed"));
+    const edits = new Map();
+    setInput(edits, surfaceTree(old, before.questionVersions.get("mixed")), ["one"]);
+    const root = surfaceTree(current, history.questionVersions.get("mixed"));
+    reconcileInputs(root, edits);
+    assert.deepEqual(inputValue(root, current.data, edits).value, ["one"]);
+  }
+});
 
 test("replays shuffled pages by conversation order and preserves original locations", async () => {
   const calls = [];

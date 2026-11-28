@@ -3,17 +3,27 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { newerHuman, repairMarker, repairMetadata, repairState, repairTargets } from "../shared/repair-state.ts";
 import type { FenceLanguage } from "../shared/settings.ts";
 import { readTimeline, replayTimeline, type RecordedBlock, type TimelineEntry } from "../shared/timeline.ts";
+import { expressFenceLanguage } from "./instructions.ts";
+import { formatBlockError } from "../shared/validate.ts";
 
 type Agent = Pick<ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>, "id" | "metadata" | "timeline" | "send" | "setMetadata">;
 
 function repairMessage(blocks: RecordedBlock[], fence: FenceLanguage) {
   const details = blocks.flatMap(({ result }) => result.kind === "error"
-    ? result.errors.map(({ ordinal, path, reason }) => "- 블록 " + ordinal + " " + path + " — " + reason) : []);
+    ? result.errors.map(error => "- 블록 " + error.ordinal + " " + formatBlockError(error)) : []);
+  const rewrites = blocks.some(({ block }) => block.format === "express")
+    ? [
+      "새 답변에 오류가 난 블록의 수정본을 원래 블록 순서대로 한 개씩 다음 형식과 코드 펜스로 다시 써라. 유효했던 블록은 반복하지 마라.",
+      ...blocks.map(({ block }) => block.format === "express"
+        ? "- 블록 " + block.ordinal + " Express — " + expressFenceLanguage(fence) + " 코드 펜스"
+        : "- 블록 " + block.ordinal + " JSON — " + fence + " 코드 펜스"),
+    ]
+    : ["새 답변에 오류가 난 블록의 수정본을 원래 블록 순서대로 한 개씩 " + fence + " 코드 펜스로 다시 써라. 유효했던 블록은 반복하지 마라."];
   return [
     repairMarker + " " + JSON.stringify(blocks.map(block => block.key)),
     "직전 답변의 A2UI 블록에 아래 형식 오류가 있다.",
     ...details,
-    "새 답변에 오류가 난 블록의 수정본을 원래 블록 순서대로 한 개씩 " + fence + " 코드 펜스로 다시 써라. 유효했던 블록은 반복하지 마라.",
+    ...rewrites,
   ].join("\n");
 }
 

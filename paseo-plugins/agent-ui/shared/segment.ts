@@ -2,7 +2,9 @@ import { messageNames } from "./a2ui.ts";
 
 export type Segment =
   | { kind: "text"; text: string }
-  | { kind: "block"; ordinal: number; raw: string; body: string; closed: boolean };
+  | { kind: "block"; format: BlockFormat; ordinal: number; raw: string; body: string; closed: boolean };
+
+type BlockFormat = "json" | "express";
 
 const messageKey = new RegExp('"(?:' + messageNames.join("|") + ')"\\s*:');
 
@@ -20,7 +22,74 @@ export function isA2uiBody(body: string) {
     !Array.isArray(message) && messageNames.some(name => Object.hasOwn(message, name)));
 }
 
-type OpenFence = { marker: string; open: number; content: number; language: "a2ui" | "ui" | undefined };
+type OpenFence = { marker: string; open: number; content: number; language: "a2ui" | "a2ui-express" | "ui" | undefined };
+
+// Express ignores these comments and whitespace between tokens. Scan only the
+// first declaration so a syntax error later in the block is still repairable.
+const expressTrivia = /(?:[ \t\r\n]+|(?:\/\/|#|--)[^\r\n]*|\/\*[\s\S]*?\*\/)*/y;
+const expressString = /[rR]"""[\s\S]*?"""|"""(?:\\[\s\S]|[^\\])*?"""|[rR]"[^"\r\n]*"|"(?:\\[\s\S]|[^"\\\r\n])*"/y;
+const namedSurfaceArgument = /(?:catalogId|sendDataModel|update|extensions)\b/y;
+const expressStatementName = /(?:[\p{ID_Start}_][\p{ID_Continue}]*|\$[^\s=]+)/uy;
+const closingDelimiter: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+
+function skipExpressTrivia(body: string, offset: number) {
+  expressTrivia.lastIndex = offset;
+  expressTrivia.test(body);
+  return expressTrivia.lastIndex;
+}
+
+function endsSurfaceDeclaration(body: string, after: number) {
+  const next = skipExpressTrivia(body, after);
+  if (next === body.length || body[next] === ";" || /[\r\n]/.test(body.slice(after, next))) return true;
+  // Express statements may share a line. A following assignment or call is
+  // recognizable even if its body is incomplete.
+  expressStatementName.lastIndex = next;
+  if (!expressStatementName.test(body)) return false;
+  const following = body[skipExpressTrivia(body, expressStatementName.lastIndex)];
+  return following === "=" || following === "(";
+}
+
+function startsWithExpressSurface(body: string) {
+  let offset = /^[ \t\r\n]*/.exec(body)![0].length;
+  if (!body.startsWith("surface", offset)) return false;
+  offset = skipExpressTrivia(body, offset + "surface".length);
+  if (body[offset] !== "(") return false;
+
+  const delimiters = [")"];
+  let expectsArgument = true;
+  let hasSurfaceId = false;
+  while ((offset = skipExpressTrivia(body, offset + 1)) < body.length) {
+    expressString.lastIndex = offset;
+    const quoted = expressString.test(body);
+    const token = body[offset];
+    if (expectsArgument && !hasSurfaceId && token !== ")") {
+      if (quoted) hasSurfaceId = true;
+      else {
+        namedSurfaceArgument.lastIndex = offset;
+        if (!namedSurfaceArgument.test(body) ||
+            body[skipExpressTrivia(body, namedSurfaceArgument.lastIndex)] !== "=") return false;
+      }
+    }
+    if (quoted) {
+      offset = expressString.lastIndex - 1;
+    } else if (closingDelimiter[token]) {
+      delimiters.push(closingDelimiter[token]);
+    } else if (token === delimiters.at(-1)) {
+      delimiters.pop();
+      if (!delimiters.length) return hasSurfaceId && endsSurfaceDeclaration(body, offset + 1);
+    }
+    expectsArgument = !quoted && token === "," && delimiters.length === 1;
+  }
+  return false;
+}
+
+function blockFormat({ language }: OpenFence, body: string): BlockFormat | undefined {
+  if (language === "a2ui-express") return "express";
+  if (language === "a2ui") return "json";
+  if (language !== "ui") return;
+  if (isA2uiBody(body)) return "json";
+  if (startsWithExpressSurface(body)) return "express";
+}
 
 export function segmentAnswer(text: string): Segment[] {
   const segments: Segment[] = [];
@@ -28,11 +97,9 @@ export function segmentAnswer(text: string): Segment[] {
   let offset = 0;
   let proseStart = 0;
   let ordinal = 0;
-  const claims = (open: OpenFence, body: string) =>
-    open.language === "a2ui" || (open.language === "ui" && isA2uiBody(body));
-  const pushBlock = (open: OpenFence, end: number, body: string, closed: boolean) => {
+  const pushBlock = (open: OpenFence, end: number, body: string, closed: boolean, format: BlockFormat) => {
     if (open.open > proseStart) segments.push({ kind: "text", text: text.slice(proseStart, open.open) });
-    segments.push({ kind: "block", ordinal: ++ordinal, closed, raw: text.slice(open.open, end), body });
+    segments.push({ kind: "block", format, ordinal: ++ordinal, closed, raw: text.slice(open.open, end), body });
     proseStart = end;
   };
   for (const line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
@@ -41,18 +108,22 @@ export function segmentAnswer(text: string): Segment[] {
     if (fence && match && match[1][0] === fence.marker[0] &&
         match[1].length >= fence.marker.length && !match[2].trim()) {
       const body = text.slice(fence.content, offset);
-      if (claims(fence, body)) pushBlock(fence, end, body, true);
+      const format = blockFormat(fence, body);
+      if (format) pushBlock(fence, end, body, true, format);
       fence = undefined;
     } else if (!fence && match) {
       const info = match[2].trim();
-      const language = match[1][0] === "`" && (info === "a2ui" || info === "ui") ? info : undefined;
+      const language = match[1][0] === "`" && (info === "a2ui" || info === "a2ui-express" || info === "ui") ? info : undefined;
       fence = { marker: match[1], open: offset, content: end, language };
     }
     offset = end;
   }
-  if (fence && claims(fence, text.slice(fence.content))) {
-    pushBlock(fence, text.length, text.slice(fence.content), false);
-  } else if (proseStart < text.length) {
+  if (fence) {
+    const body = text.slice(fence.content);
+    const format = blockFormat(fence, body);
+    if (format) pushBlock(fence, text.length, body, false, format);
+  }
+  if (proseStart < text.length) {
     segments.push({ kind: "text", text: text.slice(proseStart) });
   }
   return segments;

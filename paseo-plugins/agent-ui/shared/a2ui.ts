@@ -175,10 +175,10 @@ const component = z.discriminatedUnion("component", [
         message: "비교 대상 수와 같은 수의 셀이 필요하다." });
     });
   }),
-  z.strictObject({ ...base, component: z.literal("ResultStatusList"), items: z.array(z.strictObject({
+  z.strictObject({ ...base, component: z.literal("ResultStatusList"), title: string.optional(), items: z.array(z.strictObject({
     label: requiredText, status: requiredText, kind: z.enum(["success", "warning", "failure", "info"]),
   })).min(1) }),
-  z.strictObject({ ...base, component: z.literal("Diagram"), source: requiredText }),
+  z.strictObject({ ...base, component: z.literal("Diagram"), source: requiredText, title: string.optional() }),
   z.strictObject({ ...base, component: z.literal("Chart"), type: z.enum(["bar", "line"]), title: requiredText,
     unit: requiredText.optional(), highlight: chartCategory.optional(), series: z.array(chartSeries).min(1).max(3),
   }).superRefine(({ type, series }, ctx) => {
@@ -196,11 +196,11 @@ const component = z.discriminatedUnion("component", [
       });
     }
   }),
-  z.strictObject({ ...base, component: z.literal("StatTiles"), items: z.array(z.strictObject({
+  z.strictObject({ ...base, component: z.literal("StatTiles"), title: string.optional(), items: z.array(z.strictObject({
     value: requiredText, label: requiredText, delta: requiredText.optional(),
     kind: z.enum(["success", "warning", "failure", "info"]).optional(),
   })).min(1).max(6) }),
-  z.strictObject({ ...base, component: z.literal("Steps"), items: z.array(z.strictObject({
+  z.strictObject({ ...base, component: z.literal("Steps"), title: string.optional(), items: z.array(z.strictObject({
     label: requiredText, detail: requiredText.optional(), status: z.enum(["done", "current", "pending", "failed"]),
   })).min(1) }),
 ]);

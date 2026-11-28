@@ -6,6 +6,7 @@ import type { z } from "zod";
 import { choiceHint, type Component, type Json, type Surface } from "../shared/a2ui.ts";
 import { repairDisplay, repairMetadata, repairState } from "../shared/repair-state.ts";
 import { findBlock } from "../shared/timeline.ts";
+import { formatBlockError } from "../shared/validate.ts";
 import { asBoolean, display, evaluate } from "./functions.ts";
 import { approvalValue, displayInputValue, inputErrors, isInput, reconcileInputs, setApproval, setInput, setVerdict, toggleChoice, verdictValues, type Edits, type InputNode } from "./input-state.ts";
 import { ApprovalCardView } from "./approval-card.tsx";
@@ -190,6 +191,10 @@ function SurfaceView({ surface, questionVersions, colors, interaction, readiness
 function Tree({ node, view, foreground }: { node: SurfaceNode; view: InputView; foreground?: string }) {
   const { part, scope, children, insideCard } = node;
   const { data, colors } = view;
+  const cardTitle = (value: Json | undefined, fallback: string) => {
+    const title = display(value, data, scope);
+    return title.trim() ? title : fallback;
+  };
   const child = (node: SurfaceNode | undefined, color = foreground) =>
     node && <Tree node={node} view={view} foreground={color} />;
   const attrs = part["@accessibility"];
@@ -254,32 +259,32 @@ function Tree({ node, view, foreground }: { node: SurfaceNode; view: InputView; 
       return <View {...accessibility} style={{ minWidth: 0 }}><ComparisonTableView {...{ part, data, scope, colors }} /></View>;
     case "ResultStatusList":
       return <View {...accessibility}>
-        <SurfaceCard {...{ colors, insideCard }} {...resultCardStatus(part.items)} title="결과">
+        <SurfaceCard {...{ colors, insideCard }} {...resultCardStatus(part.items)} title={cardTitle(part.title, "결과")}>
           <ResultStatusListView {...{ part, data, scope, colors }} />
         </SurfaceCard>
       </View>;
     case "Diagram":
       return <View {...accessibility} style={{ minWidth: 0 }}>
-        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title="다이어그램">
+        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title={cardTitle(part.title, "다이어그램")}>
           <DiagramView source={display(part.source, data, scope)} colors={colors} />
         </SurfaceCard>
       </View>;
     case "Chart":
       return <View {...accessibility} style={{ minWidth: 0 }}>
-        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title="차트"
+        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title={cardTitle(part.title, "차트")}
           status={part.unit === undefined ? undefined : "단위: " + display(part.unit, data, scope)}>
           <ChartView {...{ part, data, scope, colors }} />
         </SurfaceCard>
       </View>;
     case "StatTiles":
       return <View {...accessibility} style={{ minWidth: 0 }}>
-        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title="요약">
+        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title={cardTitle(part.title, "요약")}>
           <StatTilesView {...{ part, data, scope, colors }} />
         </SurfaceCard>
       </View>;
     case "Steps":
       return <View {...accessibility} style={{ minWidth: 0 }}>
-        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title="진행"
+        <SurfaceCard {...{ colors, insideCard }} tint={cardHeaderTint({ component: part.component })} title={cardTitle(part.title, "진행")}
           status={stepsSummary(part.items)}>
           <StepsView {...{ part, data, scope, colors }} />
         </SurfaceCard>
@@ -388,8 +393,8 @@ export function makeRenderer() {
     if (decision !== "failed" || record.block.result.kind !== "error") return status("UI 확인 중");
     return <View style={{ gap: 6, borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 10 }}>
       <Text accessibilityRole="alert" selectable style={{ color: colors.statusDanger }}>UI를 표시하지 못했다</Text>
-      {record.block.result.errors.map(({ path, reason }, index) =>
-        <Text key={index} selectable style={{ color: colors.foreground }}>{path} — {reason}</Text>)}
+      {record.block.result.errors.map((error, index) =>
+        <Text key={index} selectable style={{ color: colors.foreground }}>{formatBlockError(error)}</Text>)}
       <Pressable onPress={() => setExpanded(value => !value)} accessibilityRole="button"
         accessibilityState={{ expanded }}>
         <Text style={{ color: colors.foreground }}>{expanded ? "원문 접기" : "원문 펼치기"}</Text>
