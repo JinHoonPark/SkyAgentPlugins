@@ -12,7 +12,7 @@ export const colors = Object.fromEntries([
   "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger",
 ].map((name) => [name, name]));
 
-export function createRenderer(platform = "web") {
+export function createRenderer(platform = "web", additionalModules = {}) {
   const modules = new Map();
   const components = new Map();
   const hostNodes = new Map();
@@ -27,7 +27,32 @@ export function createRenderer(platform = "web") {
     return current[hookIndex++] ??= {};
   }
 
+  function sameDependencies(left, right) {
+    return left && right?.length === left.length &&
+      right.every((value, index) => Object.is(value, left[index]));
+  }
+
+  function useEffect(effect, deps) {
+    const state = slot();
+    if (sameDependencies(state.deps, deps)) return;
+    pendingEffects.push(() => {
+      state.cleanup?.();
+      state.cleanup = effect();
+      state.deps = deps;
+    });
+  }
+
+  function useMemo(factory, deps) {
+    const state = slot();
+    if (!sameDependencies(state.deps, deps)) {
+      state.value = factory();
+      state.deps = deps;
+    }
+    return state.value;
+  }
+
   const react = {
+    createElement,
     useState(initial) {
       const state = slot();
       if (!("value" in state)) state.value = typeof initial === "function" ? initial() : initial;
@@ -36,17 +61,10 @@ export function createRenderer(platform = "web") {
     useRef(initial) {
       return slot().ref ??= { current: initial };
     },
-    useEffect(effect, deps) {
-      const state = slot();
-      if (state.deps && deps?.length === state.deps.length &&
-          deps.every((dep, index) => Object.is(dep, state.deps[index]))) return;
-      pendingEffects.push(() => {
-        state.cleanup?.();
-        state.cleanup = effect();
-        state.deps = deps;
-      });
-    },
-    useMemo(factory) { return factory(); },
+    useEffect,
+    useLayoutEffect: useEffect,
+    useMemo,
+    useCallback: (callback, deps) => useMemo(() => callback, deps),
   };
 
   class Value {
@@ -80,6 +98,7 @@ export function createRenderer(platform = "web") {
       },
     },
     "@getpaseo/plugin/client/ui": { Icon: "Icon" },
+    ...additionalModules,
   };
 
   function loadFile(file) {
@@ -145,6 +164,35 @@ export function createRenderer(platform = "web") {
       return tree;
     },
     unmount: () => cleanup(),
+  };
+}
+
+export function entityRef(kind, hostId, id) {
+  return { kind, hostId, id, key: JSON.stringify([hostId, id]) };
+}
+
+export function fakeSnapshotSdk() {
+  const state = {
+    hosts: [], projects: [], workspaces: [], agents: [],
+    snapshots: { project: new Map(), workspace: new Map(), agent: new Map() },
+  };
+  const reads = [];
+  const read = (kind, ref) => {
+    reads.push(ref);
+    return state.snapshots[kind].get(ref.key) ?? null;
+  };
+  return {
+    state,
+    reads,
+    hooks: {
+      useHosts: () => state.hosts,
+      useProjects: () => state.projects,
+      useWorkspaces: () => state.workspaces,
+      useAgents: () => state.agents,
+      useProject: (ref) => read("project", ref),
+      useWorkspace: (ref) => read("workspace", ref),
+      useAgent: (ref) => read("agent", ref),
+    },
   };
 }
 
