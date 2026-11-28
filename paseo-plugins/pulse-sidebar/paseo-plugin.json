@@ -1,0 +1,7 @@
+{
+  "id": "pulse-sidebar",
+  "name": "펄스 사이드바",
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}
