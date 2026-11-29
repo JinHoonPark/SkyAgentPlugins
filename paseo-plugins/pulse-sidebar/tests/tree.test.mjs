@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getCollapseState } from "../shared/model/collapse.ts";
+import { getProjectTileColor, getProjectTileInitial } from "../shared/model/project-avatar.ts";
 import { buildSidebarTree } from "../shared/model/tree.ts";
 import { agent, NOW, NOW_MS, OLD_PROMPT, workspace } from "./fixtures.mjs";
 
@@ -257,4 +258,35 @@ test("AC35: assembles hook-only data and isolates same IDs across hosts", () => 
   assert.equal(unseen.isRunning, false);
   assert.equal(unseen.isSelected, false);
   assert.equal(unseen.status.id, "unseen-result");
+});
+
+test("AC38: project avatars hash the full name and select a Unicode letter or number", () => {
+  for (const [name, color, initial] of [
+    ["paseo-desktop", "#475569", "P"],
+    ["pulse-sidebar", "#BE185D", "P"],
+    ["블로그 리뉴얼", "#BE185D", "블"],
+    ["  _atlas-api", "#4F46E5", "A"],
+    ["9lives", "#9A3412", "9"],
+    ["---", "#475569", "-"],
+    ["", "#0E7490", "?"],
+    [" 🧭_𐐀앱", "#4F46E5", "𐐀"],
+    ["🧭", "#4F46E5", "🧭"],
+    ["#٠project", "#9A3412", "٠"],
+    ["_Ⅷ", "#BE185D", "Ⅷ"],
+  ]) {
+    assert.equal(getProjectTileColor(name), color, JSON.stringify(name));
+    assert.equal(getProjectTileInitial(name), initial, JSON.stringify(name));
+  }
+  assert.equal(getProjectTileInitial(" \t "), "?");
+});
+
+test("AC38: equal display names have identical avatars across hosts", () => {
+  const rows = buildSidebarTree(input({
+    hosts: [host(), host("other")],
+    projects: [project("first", "pulse-sidebar"), project("second", "pulse-sidebar", "other")],
+  }));
+  assert.deepEqual(rows.map((row) => row.groups[0].projects[0].avatar), [
+    { color: "#BE185D", initial: "P" },
+    { color: "#BE185D", initial: "P" },
+  ]);
 });

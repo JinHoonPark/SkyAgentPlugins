@@ -1,6 +1,7 @@
 import { getProjectActivity, getWorkspaceActivity } from "./activity.ts";
 import { getCollapseState } from "./collapse.ts";
 import type { CollapseState, CollapseTarget } from "./collapse.ts";
+import { getProjectTileColor, getProjectTileInitial, type ProjectAvatar } from "./project-avatar.ts";
 import { compileNameSearch } from "./search.ts";
 import type { NameMatch, NameMatcher } from "./search.ts";
 import { compareProjects, compareWorkspaces } from "./sorting.ts";
@@ -29,6 +30,7 @@ export interface GroupRow extends CollapseState {
 
 export interface ProjectRow extends HostedIdentity, CollapseState {
   readonly name: string;
+  readonly avatar: ProjectAvatar;
   readonly match: NameMatch | null;
   readonly isRunning: boolean;
   readonly statusCollection: readonly StatusIndicator[];
@@ -114,6 +116,7 @@ function buildProject(
       hostId,
       id,
       name,
+      avatar: { color: getProjectTileColor(name), initial: getProjectTileInitial(name) },
       match,
       ...collapse,
       isRunning,

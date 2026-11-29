@@ -215,15 +215,20 @@ test("AC4: the client and shared layers use RN surfaces and contain no DOM or CS
   }
 });
 
-test("AC5: colors use theme tokens and only getRunningColor reads the optional running token", () => {
+test("AC5: fixed colors live in one file and only getRunningColor reads the optional running token", () => {
   const theme = sources.find(({ fileName }) => fileName === "client/theme.ts");
+  const colors = sources.find(({ fileName }) => fileName === "shared/colors.ts");
   const resolver = theme.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "getRunningColor");
   const colorLiteral = /#[0-9a-f]{3,8}\b|\brgba?\(/gi;
-  assert.match(resolver.getText(theme), /typeof colors\.statusDotRunning === "string"\s*\?\s*colors\.statusDotRunning\s*:\s*"#5caaf6"/);
+  const fixedColors = [
+    "#5caaf6", "#4F46E5", "#7C3AED", "#A21CAF", "#BE185D",
+    "#0F766E", "#0E7490", "#475569", "#9A3412", "#FFFFFF",
+  ];
+  assert.match(resolver.getText(theme), /typeof colors\.statusDotRunning === "string"\s*\?\s*colors\.statusDotRunning\s*:\s*RUNNING_FALLBACK_COLOR/);
   for (const source of sources) {
     assert.doesNotMatch(source.text, /\baccentBright\b/, source.fileName);
     const literalMatches = source.text.match(colorLiteral) ?? [];
-    assert.deepEqual(literalMatches, source === theme ? ["#5caaf6"] : [], source.fileName);
+    assert.deepEqual(literalMatches, source === colors ? fixedColors : [], source.fileName);
     for (const node of nodes(source)) {
       if (propertyName(node) === "statusDotRunning") {
         assert.equal(source, theme, source.fileName);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SHIMMER_PERIOD_MS, SHIMMER_SWEEP_MS } from "../client/motion/phase.ts";
 import { buildSidebarTree } from "../shared/model/tree.ts";
 import { DEFAULT_STATUS_REGISTRY } from "../shared/model/status.ts";
 import { NOW, NOW_MS, workspace } from "./fixtures.mjs";
@@ -28,8 +29,8 @@ function testTree() {
   });
 }
 
-function sidebar(overrides = {}) {
-  const view = createRenderer();
+function sidebar(overrides = {}, platform = "web") {
+  const view = createRenderer(platform);
   const { SidebarContent } = view.load("client/components/sidebar-content.tsx");
   const tree = testTree();
   const actions = [];
@@ -48,7 +49,7 @@ function sidebar(overrides = {}) {
   };
 }
 
-test("AC18: both row types keep the centered icon and render a shared-clock ring only while running", () => {
+test("AC18: both row types keep their centered tile or icon and render a ring only while running", () => {
   const view = createRenderer();
   const { WorkspaceRow } = view.load("client/components/workspace-row.tsx");
   const { ProjectRow } = view.load("client/components/project-row.tsx");
@@ -57,35 +58,51 @@ test("AC18: both row types keep the centered icon and render a shared-clock ring
   const theme = { ...colors, foreground: "#fafafa", foregroundMuted: "#a1a5a4", statusDotRunning: "running" };
   const props = { colors: theme, clock, compact: false, menuOpen: false };
   const cases = [
-    { component: WorkspaceRow, row: project.workspaces[0], iconName: "GitBranch", fontSize: 13, weight: "400", base: theme.foregroundMuted },
-    { component: ProjectRow, row: project, iconName: "Folder", fontSize: 13.5, weight: "600", base: "#bfc1c1ff" },
+    { component: WorkspaceRow, row: project.workspaces[0], size: 20, fontSize: 13, weight: "400", base: theme.foregroundMuted },
+    { component: ProjectRow, row: project, size: 26, fontSize: 13.5, weight: "600", base: "#bfc1c1ff" },
   ];
 
-  for (const { component, row, iconName, fontSize, weight, base } of cases) {
+  for (const { component, row, size, fontSize, weight, base } of cases) {
     const settled = view.render(component, { ...props, row });
-    const idleSlot = ofType(ofType(settled, "RowTypeIcon"), "View");
+    const idleSlot = ofType(ofType(settled, "RowIconSlot"), "View");
     const slotStyle = flattenStyle(idleSlot.props.style);
     assert.deepEqual([slotStyle.width, slotStyle.height, slotStyle.alignItems, slotStyle.justifyContent],
-      [20, 20, "center", "center"]);
-    assert.equal(icon(idleSlot, iconName).props.size, 14);
+      [size, size, "center", "center"]);
     assert.equal(ofType(idleSlot, "RunningRing"), undefined);
     assert.equal(ofType(settled, "Shimmer"), undefined);
-    assert.equal(textOf(ofType(settled, "Text")), row.name);
+    assert.equal(textOf(ofType(settled, "HighlightedName")), row.name);
 
     const updated = {
       ...row, isRunning: true, match: { start: 0, length: 2 },
       status: DEFAULT_STATUS_REGISTRY[0],
     };
     const running = view.render(component, { ...props, row: updated });
-    const slot = ofType(ofType(running, "RowTypeIcon"), "View");
+    const slot = ofType(ofType(running, "RowIconSlot"), "View");
     assert.deepEqual(flattenStyle(slot.props.style), slotStyle);
-    assert.equal(icon(slot, iconName).props.size, 14);
-    const ring = ofType(slot, "RunningRing");
+    for (const state of [idleSlot, slot]) {
+      const [content] = state.children;
+      if (component === ProjectRow) {
+        assert.equal(content.type, "View");
+        const tile = flattenStyle(content.props.style);
+        assert.deepEqual([tile.width, tile.height, tile.borderRadius, tile.backgroundColor], [18, 18, 5, "#0F766E"]);
+        const letter = ofType(content, "Text");
+        assert.equal(textOf(letter), "T");
+        const style = flattenStyle(letter.props.style);
+        assert.deepEqual([style.fontSize, style.fontWeight, style.color, style.lineHeight, style.textAlign],
+          [11, "700", "#FFFFFF", 18, "center"]);
+        assert.equal(icon(state, "Folder"), undefined);
+      } else {
+        assert.equal(content.type, "Icon");
+        assert.deepEqual(content.props, { name: "GitBranch", size: 14, color: theme.foregroundMuted });
+      }
+    }
+    const [, ring] = slot.children;
+    assert.equal(ring.type, "RunningRing");
     assert.equal(ring.props.clock, clock);
     const arc = flattenStyle(ofType(ring, "Animated.View").props.style);
     assert.deepEqual(
       [arc.width, arc.height, arc.position, arc.top, arc.left, arc.borderWidth, arc.borderRadius],
-      [20, 20, "absolute", 0, 0, 1.5, 10],
+      [size, size, "absolute", 0, 0, 1.5, size / 2],
     );
     assert.deepEqual([arc.borderColor, arc.borderTopColor, arc.borderRightColor], ["transparent", "running", "running"]);
     assert.equal(arc.borderBottomColor, undefined);
@@ -93,7 +110,7 @@ test("AC18: both row types keep the centered icon and render a shared-clock ring
     assert.equal(arc.transform[0].rotate.clock, clock);
     const track = flattenStyle(ofType(ring, "View").props.style);
     assert.deepEqual([track.width, track.height, track.position, track.borderWidth, track.borderColor, track.opacity],
-      [20, 20, "absolute", 1.5, "running", 0.18]);
+      [size, size, "absolute", 1.5, "running", 0.18]);
 
     const shimmer = ofType(running, "Shimmer");
     assert.equal(shimmer.props.clock, clock);
@@ -104,27 +121,88 @@ test("AC18: both row types keep the centered icon and render a shared-clock ring
     const match = first(running, ({ props }) => flattenStyle(props.style).backgroundColor === colors.accent);
     assert.equal(textOf(match), row.name.slice(0, 2));
     assert.equal(flattenStyle(match.props.style).fontSize, fontSize);
-    if (iconName === "GitBranch") {
+    if (component === WorkspaceRow) {
       assert.equal(ofType(running, "BlinkDot").props.clock, clock);
       assert.equal(textOf(ofType(running, "StatusMark")), "권한");
     }
   }
 });
 
-test("AC18: an unseen workspace has a bold foreground name and success dot", () => {
+test("AC18: an unseen workspace has a medium-weight foreground name and success dot", () => {
   const view = createRenderer();
   const { WorkspaceRow } = view.load("client/components/workspace-row.tsx");
   const row = testTree()[0].groups[0].projects[0].workspaces[0];
   const props = { colors, compact: false, menuOpen: false, onOpen() {}, onOpenMenu() {} };
   const unseen = view.render(WorkspaceRow, { ...props, row: { ...row, status: DEFAULT_STATUS_REGISTRY[2] } });
   const nameStyle = flattenStyle(ofType(unseen, "Text").props.style);
-  assert.deepEqual([nameStyle.fontWeight, nameStyle.color], ["600", colors.foreground]);
+  assert.deepEqual([nameStyle.fontWeight, nameStyle.color], ["500", colors.foreground]);
   const dot = ofType(ofType(unseen, "StatusMark"), "View");
   assert.equal(dot.props.style.width, 7);
   assert.equal(dot.props.style.backgroundColor, colors.statusSuccess);
 });
 
-for (const platform of ["web", "ios"]) {
+for (const platform of ["ios", "android"]) {
+  test(`AC40: the running ring and glyph shimmer preserve both row layouts (${platform})`, () => {
+    const view = createRenderer(platform);
+    const { ProjectRow } = view.load("client/components/project-row.tsx");
+    const { WorkspaceRow } = view.load("client/components/workspace-row.tsx");
+    const project = testTree()[0].groups[0].projects[0];
+    const clock = { value: 0 };
+    const props = { colors, clock, compact: false, menuOpen: false };
+
+    function layout(tree, name) {
+      const primary = byLabel(tree, name);
+      const slot = ofType(ofType(primary, "RowIconSlot"), "View");
+      const siblingStyles = primary.children.slice(0, primary.children.findIndex(({ type }) => type === "HighlightedName"))
+        .map((node) => flattenStyle((node.type === "RowIconSlot" ? slot : node).props.style));
+      return { primaryStyle: flattenStyle(primary.props.style), siblingStyles, slot };
+    }
+
+    for (const [Component, row, size] of [[ProjectRow, project, 26], [WorkspaceRow, project.workspaces[0], 20]]) {
+      const render = (isRunning) => view.render(Component, { ...props, row: { ...row, isRunning } });
+      const idle = render(false);
+      const idleLayout = layout(idle, row.name);
+      assert.equal(ofType(idleLayout.slot, "RunningRing"), undefined);
+      assert.equal(ofType(idle, "Shimmer"), undefined);
+      const [measure] = findAll(ofType(render(true), "Shimmer"), ({ props }) => props.onLayout);
+      measure.props.onLayout({ nativeEvent: { layout: { width: 48 } } });
+      const running = render(true);
+      assert.equal(ofType(running, "Shimmer").props.rowBackgroundColor, colors.surface0);
+      const runningLayout = layout(running, row.name);
+      assert.deepEqual(runningLayout.primaryStyle, idleLayout.primaryStyle);
+      assert.deepEqual(runningLayout.siblingStyles, idleLayout.siblingStyles);
+      const { width, height } = flattenStyle(runningLayout.slot.props.style);
+      assert.deepEqual([width, height], [size, size]);
+      assert.deepEqual(runningLayout.slot.children[0].props.style, idleLayout.slot.children[0].props.style);
+      assert.deepEqual(runningLayout.slot.children[0].props.name, idleLayout.slot.children[0].props.name);
+
+      const ring = ofType(ofType(runningLayout.slot, "RunningRing"), "Animated.View");
+      const window = ofType(ofType(running, "Shimmer"), "Animated.View");
+      const [ringStyle, windowStyle] = [ring, window].map((node) => flattenStyle(node.props.style));
+      assert.equal(ringStyle.position, "absolute");
+      assert.equal(windowStyle.position, "absolute");
+      assert.equal(windowStyle.overflow, "hidden");
+      const spin = ringStyle.transform[0].rotate;
+      const sweep = windowStyle.transform[0].translateX;
+      assert.equal(spin.clock, clock);
+      assert.equal(sweep.clock, clock);
+      clock.value = SHIMMER_SWEEP_MS / 2;
+      assert.equal(textOf(ofType(window, "Animated.Text")), row.name);
+      const previous = [spin.read(), sweep.read()];
+      clock.value += 16;
+      assert.notEqual(spin.read(), previous[0]);
+      assert.notEqual(sweep.read(), previous[1]);
+      assert.deepEqual(layout(render(true), row.name).siblingStyles, idleLayout.siblingStyles);
+      ofType(running, "Pressable").props.onHoverIn();
+      const hovered = render(true);
+      assert.equal(ofType(hovered, "Pressable").props.style.backgroundColor, colors.surface1);
+      assert.equal(ofType(hovered, "Shimmer").props.rowBackgroundColor, colors.surface1);
+      clock.value = 0;
+    }
+  });
+}
+
+for (const platform of ["web", "ios", "android"]) {
   for (const selected of [true, false]) {
     const state = selected ? "selected" : "unseen";
     test(`AC18/AC36: running ${state} workspace keeps foreground and a visible sweep (${platform})`, () => {
@@ -132,7 +210,10 @@ for (const platform of ["web", "ios"]) {
       const { WorkspaceRow } = view.load("client/components/workspace-row.tsx");
       const { useMotionClock } = view.load("client/motion/clock.ts");
       const workspace = testTree()[0].groups[0].projects[0].workspaces[0];
-      const theme = { ...colors, foreground: "#fafafa", foregroundMuted: "#a1a5a4", surface0: "#181b1a", surface2: "#272a29" };
+      const theme = {
+        ...colors, foreground: "#fafafa", foregroundMuted: "#a1a5a4",
+        surface0: "#181b1a", surface1: "#a0b0c0", surface2: "#272a29",
+      };
       const row = {
         ...workspace, isRunning: true, isSelected: selected,
         status: selected ? null : DEFAULT_STATUS_REGISTRY[2],
@@ -148,7 +229,7 @@ for (const platform of ["web", "ios"]) {
       assert.equal(shimmer.props.baseColor, theme.foreground);
       assert.equal(shimmer.props.lightColor, theme.foreground);
       assert.equal(ofType(tree, "Pressable").props.style.backgroundColor, selected ? theme.surface2 : undefined);
-      assert.equal(shimmer.props.textStyle.fontWeight, selected ? "400" : "600");
+      assert.equal(shimmer.props.textStyle.fontWeight, selected ? "400" : "500");
 
       view.frames.advance(16);
       view.frames.advance(500);
@@ -161,24 +242,58 @@ for (const platform of ["web", "ios"]) {
         view.frames.advance(16);
         assert.notEqual(style.backgroundPosition.read(), position);
       } else {
-        const clipped = first(shimmer, ({ props }) => flattenStyle(props.style).overflow === "hidden");
+        const clipped = first(shimmer, ({ props }) => props.onLayout);
         clipped.props.onLayout({ nativeEvent: { layout: { width: 80 } } });
         tree = view.render(App);
-        const native = ofType(tree, "NativeShimmer");
-        const style = flattenStyle(ofType(native, "Text").props.style);
-        assert.equal(style.color, theme.foreground);
-        const band = ofType(native, "Animated.View");
-        const bandStyle = flattenStyle(band.props.style);
-        const rowSurface = selected ? theme.surface2 : theme.surface0;
-        const litLayer = first(band, ({ props }) =>
-          props.style?.backgroundColor === theme.foreground && props.style.opacity > 0,
-        );
-        assert.notEqual(litLayer.props.style.backgroundColor, rowSurface);
-        assert.equal(bandStyle.opacity.read(), 1);
-        const translate = bandStyle.transform[0].translateX;
-        const position = translate.read();
-        view.frames.advance(16);
-        assert.ok(translate.read() > position);
+        const container = first(ofType(tree, "Shimmer"), ({ props }) => props.onLayout);
+        const [base, ...windows] = container.children;
+        const baseStyle = flattenStyle(base.props.style);
+        const contrast = selected ? "#d0d0d0ff" : "#cdcdcdff";
+        assert.equal(baseStyle.color, theme.foreground);
+        assert.equal(baseStyle.fontWeight, selected ? "400" : "500");
+        assert.equal(windows.length, 3);
+        const windowStyles = windows.map(({ props }) => flattenStyle(props.style));
+        assert.deepEqual(windowStyles.map(({ opacity }) => opacity), [0.6, 1, 0.75]);
+        const offsets = windowStyles.map(({ transform }) => transform[0].translateX);
+        const clock = view.clocks[0];
+        clock.setValue(SHIMMER_SWEEP_MS / 2);
+        for (const [index, window] of windows.entries()) {
+          const windowStyle = windowStyles[index];
+          const [copy] = window.children;
+          const copyStyle = flattenStyle(copy.props.style);
+          assert.equal(windowStyle.overflow, "hidden");
+          assert.equal(windowStyle.start, 0);
+          assert.equal(copyStyle.start, 0);
+          assert.equal(copyStyle.fontWeight, baseStyle.fontWeight);
+          assert.equal(copyStyle.color, index === 1 ? theme.foreground : contrast);
+          assert.equal(copyStyle.width, 80);
+          const copyX = copyStyle.transform[0].translateX;
+          assert.equal(copyX.clock, clock);
+          assert.equal(offsets[index].clock, clock);
+          assert.ok(Math.abs(copyX.read() + offsets[index].read()) < 1e-9);
+        }
+        const positions = offsets.map((offset) => offset.read());
+        assert.ok(Math.abs(positions.at(-1) + windowStyles.at(-1).width - positions[0] - 32) < 1e-9);
+        for (const index of [0, 1]) {
+          assert.ok(Math.abs(positions[index] + windowStyles[index].width - positions[index + 1]) < 1e-9);
+        }
+        clock.setValue(SHIMMER_SWEEP_MS / 2 + 16);
+        offsets.forEach((offset, index) => assert.ok(offset.read() > positions[index]));
+        clock.setValue(0);
+        assert.ok(offsets.at(-1).read() + windowStyles.at(-1).width <= 0);
+        clock.setValue(SHIMMER_PERIOD_MS - 1);
+        assert.ok(offsets[0].read() >= 80);
+        const resting = first(view.render(App), ({ props }) => props.onLayout);
+        assert.equal(flattenStyle(resting.children[0].props.style).color, theme.foreground);
+
+        ofType(tree, "Pressable").props.onHoverIn();
+        const hovered = view.render(App);
+        const rowBackground = selected ? theme.surface2 : theme.surface1;
+        assert.equal(ofType(hovered, "Pressable").props.style.backgroundColor, rowBackground);
+        const hoveredShimmer = ofType(hovered, "Shimmer");
+        assert.equal(hoveredShimmer.props.rowBackgroundColor, rowBackground);
+        const [shoulder] = findAll(hoveredShimmer, ({ type }) => type === "Animated.View");
+        assert.equal(flattenStyle(shoulder.children[0].props.style).color, selected ? contrast : "#e8ebeeff");
       }
       view.unmount();
     });
@@ -241,11 +356,11 @@ test("AC19: full-width host bands keep their section spacing and offline hosts a
   assert.doesNotMatch(textOf(dimmed), /오프라인/);
 });
 
-test("AC20: compact project buttons stay visible and expanded chevrons rotate 90 degrees", () => {
+test("AC20: compact web project buttons stay visible and expanded chevrons rotate 90 degrees", () => {
   const setup = sidebar();
   const project = ofType(setup.render(), "ProjectRow");
-  assert.ok(icon(project, "Plus"));
-  assert.ok(icon(project, "Ellipsis"));
+  assert.ok(icon(byLabel(project, "새 워크스페이스"), "Plus"));
+  assert.ok(icon(byLabel(project, "프로젝트 메뉴"), "Ellipsis"));
   assert.deepEqual(ofType(ofType(project, "CollapseChevron"), "View").props.style.transform, [{ rotate: "90deg" }]);
 });
 
@@ -259,20 +374,25 @@ test("AC36: rows have distinct heights and typography, selected surface and alig
   const describeName = (row) => flattenStyle(ofType(ofType(row, "HighlightedName"), "Text").props.style);
   const projectName = describeName(project);
   const workspaceName = describeName(workspace);
-  assert.equal(ofType(project, "Pressable").props.style.height, 30);
-  assert.equal(ofType(workspace, "Pressable").props.style.height, 28);
+  const projectStyle = ofType(project, "Pressable").props.style;
+  assert.equal(projectStyle.height, 34);
+  assert.equal(projectStyle.marginTop ?? 0, 0);
+  assert.equal(ofType(workspace, "Pressable").props.style.height, 26);
   assert.deepEqual([projectName.fontSize, projectName.fontWeight, projectName.color], [13.5, "600", colors.foreground]);
   assert.deepEqual([workspaceName.fontSize, workspaceName.fontWeight, workspaceName.color], [13, "400", colors.foregroundMuted]);
   assert.equal(workspaceName.opacity ?? 1, 1);
 
   const chevron = flattenStyle(projectButton.children[0].props.style);
   const projectIconStart = projectButton.props.style.paddingLeft + chevron.width + chevron.marginRight;
-  const projectSlot = flattenStyle(ofType(ofType(projectButton, "RowTypeIcon"), "View").props.style);
-  const workspaceSlot = flattenStyle(ofType(ofType(workspaceButton, "RowTypeIcon"), "View").props.style);
+  const projectSlot = flattenStyle(ofType(ofType(projectButton, "RowIconSlot"), "View").props.style);
+  const workspaceSlot = flattenStyle(ofType(ofType(workspaceButton, "RowIconSlot"), "View").props.style);
+  assert.equal(workspaceButton.props.style.paddingLeft, 52);
   assert.equal(workspaceButton.props.style.paddingLeft, projectIconStart + projectSlot.width);
   assert.deepEqual([projectSlot.marginRight, workspaceSlot.marginRight], [6, 6]);
   const guide = first(project, ({ props }) => props.style?.width === 1 && props.style.backgroundColor === colors.border);
+  assert.equal(guide.props.style.left, 39);
   assert.equal(guide.props.style.left, projectIconStart + projectSlot.width / 2);
+  assert.equal(guide.props.style.bottom, 4);
 
   const view = createRenderer();
   const { WorkspaceRow } = view.load("client/components/workspace-row.tsx");
@@ -283,6 +403,24 @@ test("AC36: rows have distinct heights and typography, selected surface and alig
   assert.equal(ofType(selected, "Pressable").props.style.backgroundColor, colors.surface2);
   assert.equal(describeName(selected).color, colors.foreground);
   assert.equal(byLabel(selected, "Main").props.accessibilityState.selected, true);
+});
+
+test("AC36: the seven-point gap separates project blocks within a group", () => {
+  const setup = sidebar();
+  const [host] = setup.tree;
+  const [group] = host.groups;
+  const [project] = group.projects;
+  const projects = [project, { ...project, id: "second", collapsed: true }];
+  const tree = setup.render({ tree: [{ ...host, groups: [{ ...group, count: projects.length, projects }] }] });
+  const groupView = ofType(ofType(tree, "GroupRow"), "View");
+  const [header, blocks] = groupView.children;
+  assert.equal(header.type, "Pressable");
+  assert.equal(groupView.props.style?.gap ?? 0, 0);
+  assert.equal(blocks.props.style.gap, 7);
+  assert.equal(blocks.props.style.marginTop ?? 0, 0);
+  assert.deepEqual(blocks.children.map(({ type }) => type), ["ProjectRow", "ProjectRow"]);
+  assert.ok(ofType(blocks.children[0], "WorkspaceRow"));
+  assert.equal(ofType(blocks.children[1], "WorkspaceRow"), undefined);
 });
 
 test("AC37: one full-width group header handles collapse and changes only its label on hover or press", () => {
@@ -357,7 +495,66 @@ test("AC26: project and workspace ellipses open target menus and forward the sel
   assert.deepEqual(setup.actions.pop(), { actionId: "rename-workspace", hostId: "host", id: "workspace", title: "New name" });
 });
 
-test("desktop hover reveals buttons, keeps them during handoff to a child and while its menu is open", () => {
+const projectButtons = [["새 워크스페이스", "Plus"], ["프로젝트 메뉴", "Ellipsis"]];
+const workspaceButtons = [["워크스페이스 메뉴", "Ellipsis"]];
+
+function assertButtons(row, buttons, visible) {
+  for (const [label, iconName] of buttons) {
+    const button = byLabel(row, label);
+    if (visible) {
+      assert.equal(button?.type, "Pressable", label);
+      assert.equal(typeof button.props.onPress, "function", label);
+      assert.ok(icon(button, iconName), label);
+    } else {
+      assert.equal(button, undefined, label);
+    }
+  }
+}
+
+for (const platform of ["android", "ios"]) {
+  test(`AC26/AC39: wide ${platform} exposes row actions and menus without hover`, () => {
+    const setup = sidebar({ layout: { compact: false } }, platform);
+    const tree = setup.render();
+    assertButtons(ofType(tree, "ProjectRow"), projectButtons, true);
+    assertButtons(ofType(tree, "WorkspaceRow"), workspaceButtons, true);
+
+    byLabel(tree, "Main").props.onPress();
+    assert.deepEqual(setup.actions, [{ actionId: "open-workspace", hostId: "host", id: "workspace" }]);
+    const afterOpen = setup.render();
+    assertButtons(ofType(afterOpen, "ProjectRow"), projectButtons, true);
+    assertButtons(ofType(afterOpen, "WorkspaceRow"), workspaceButtons, true);
+
+    for (const [label, title] of [["프로젝트 메뉴", "Tools"], ["워크스페이스 메뉴", "Main"]]) {
+      byLabel(setup.render(), label).props.onPress();
+      const menu = ofType(setup.render(), "RowMenu");
+      assert.equal(menu.props.title, title);
+      byLabel(menu, "메뉴 닫기").props.onPress();
+    }
+  });
+}
+
+for (const [component, buttons] of [["ProjectRow", projectButtons], ["WorkspaceRow", workspaceButtons]]) {
+  test(`AC39: wide web ${component} buttons follow hover and stay visible while its menu is open`, () => {
+    const setup = sidebar({ layout: { compact: false } });
+    const row = () => ofType(setup.render(), component);
+    assertButtons(row(), buttons, false);
+    const outer = ofType(row(), "Pressable");
+    outer.props.onHoverIn();
+    assertButtons(row(), buttons, true);
+    outer.props.onHoverOut();
+    assertButtons(row(), buttons, false);
+    outer.props.onHoverIn();
+    const [menuLabel] = buttons.at(-1);
+    byLabel(row(), menuLabel).props.onPress();
+    outer.props.onHoverOut();
+    assertButtons(row(), buttons, true);
+    assert.equal(byLabel(row(), menuLabel).props.accessibilityState.expanded, true);
+    byLabel(ofType(setup.render(), "RowMenu"), "메뉴 닫기").props.onPress();
+    assertButtons(row(), buttons, false);
+  });
+}
+
+test("desktop hover keeps the project buttons during handoff to a child", () => {
   const setup = sidebar({ layout: { compact: false } });
   const project = () => ofType(setup.render(), "ProjectRow");
   assert.equal(byLabel(project(), "프로젝트 메뉴"), undefined);
@@ -370,12 +567,6 @@ test("desktop hover reveals buttons, keeps them during handoff to a child and wh
   assert.ok(byLabel(project(), "프로젝트 메뉴"));
   menuButton.props.onHoverOut();
   assert.equal(byLabel(project(), "프로젝트 메뉴"), undefined);
-
-  outer.props.onHoverIn();
-  byLabel(project(), "프로젝트 메뉴").props.onPress();
-  outer.props.onHoverOut();
-  assert.ok(byLabel(project(), "프로젝트 메뉴"));
-  assert.equal(byLabel(project(), "프로젝트 메뉴").props.accessibilityState.expanded, true);
 });
 
 test("sidebar wires collapse, add, open, keyboard search, empty results and errors", () => {

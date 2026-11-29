@@ -1,3 +1,5 @@
+import { RUNNING_FALLBACK_COLOR } from "../shared/colors.ts";
+
 export interface SidebarColors {
   readonly surface0: string;
   readonly surface1: string;
@@ -14,5 +16,5 @@ export interface SidebarColors {
 }
 
 export function getRunningColor(colors: SidebarColors): string {
-  return typeof colors.statusDotRunning === "string" ? colors.statusDotRunning : "#5caaf6";
+  return typeof colors.statusDotRunning === "string" ? colors.statusDotRunning : RUNNING_FALLBACK_COLOR;
 }

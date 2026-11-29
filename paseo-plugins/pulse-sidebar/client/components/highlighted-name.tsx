@@ -1,8 +1,7 @@
 import { Text } from "react-native";
 import type { TextStyle } from "react-native";
 import type { NameMatch } from "../../shared/model/search.ts";
-import type { MotionClock } from "../motion/clock.ts";
-import { Shimmer } from "../motion/shimmer.tsx";
+import { Shimmer, type ShimmerProps } from "../motion/shimmer.tsx";
 import type { SidebarColors } from "../theme.ts";
 
 interface HighlightedNameProps {
@@ -12,7 +11,7 @@ interface HighlightedNameProps {
   readonly color: string;
   readonly fontSize: number;
   readonly weight?: TextStyle["fontWeight"];
-  readonly shimmer?: { readonly clock: MotionClock; readonly baseColor: string };
+  readonly shimmer?: Pick<ShimmerProps, "clock" | "baseColor" | "rowBackgroundColor">;
 }
 
 export function HighlightedName({ name, match, colors, color, fontSize, weight, shimmer }: HighlightedNameProps) {

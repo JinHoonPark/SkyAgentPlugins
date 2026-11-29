@@ -33,9 +33,12 @@ test("AC28: the running ring, shimmer and permission dot use the same owned, sto
   function App() {
     const clock = useMotionClock();
     return createElement("View", null,
-      createElement(RunningRing, { clock, color: colors.foreground }),
+      createElement(RunningRing, { clock, color: colors.foreground, size: 20 }),
       createElement(BlinkDot, { clock, color: colors.statusWarning }),
-      createElement(Shimmer, { clock, baseColor: colors.foregroundMuted, lightColor: colors.foreground, textStyle: {} }, "Main"),
+      createElement(Shimmer, {
+        clock, baseColor: colors.foregroundMuted, lightColor: colors.foreground,
+        rowBackgroundColor: colors.surface0, textStyle: {},
+      }, "Main"),
     );
   }
   const tree = view.render(App);
@@ -75,9 +78,10 @@ for (const platform of ["web", "ios"]) {
     function App({ running }) {
       const clock = useMotionClock();
       return createElement("View", null, running && [
-        createElement(RunningRing, { key: "ring", clock, color: colors.foreground }),
+        createElement(RunningRing, { key: "ring", clock, color: colors.foreground, size: 20 }),
         createElement(Shimmer, {
-          key: "shimmer", clock, baseColor: colors.foregroundMuted, lightColor: colors.foreground, textStyle: {},
+          key: "shimmer", clock, baseColor: colors.foregroundMuted, lightColor: colors.foreground,
+          rowBackgroundColor: colors.surface0, textStyle: {},
         }, "Main"),
       ]);
     }

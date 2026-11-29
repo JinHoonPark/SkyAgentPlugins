@@ -9,6 +9,7 @@ export interface ShimmerProps {
   readonly clock: MotionClock;
   readonly baseColor: string;
   readonly lightColor: string;
+  readonly rowBackgroundColor: string;
   readonly textStyle: TextStyle;
   readonly children: ReactNode;
 }

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createElement, Fragment, isValidElement } from "react";
+import { Children, cloneElement, createElement, Fragment, isValidElement } from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import ts from "typescript";
 
@@ -90,7 +90,11 @@ export function createRenderer(platform = "web", additionalModules = {}) {
   }
 
   const react = {
+    Children,
+    cloneElement,
     createElement,
+    Fragment,
+    isValidElement,
     useState(initial) {
       const state = slot();
       if (!("value" in state)) state.value = typeof initial === "function" ? initial() : initial;

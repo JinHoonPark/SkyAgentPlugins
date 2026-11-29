@@ -33,7 +33,7 @@ export function GroupRow({ row, colors, onToggle, children }: {
         <Text style={{ fontSize: 11, color: colors.foregroundMuted, opacity: 0.7 }}>{row.count}</Text>
         <View style={{ flex: 1, height: 1, marginLeft: 6, backgroundColor: colors.border }} />
       </Pressable>
-      {!row.collapsed && children}
+      {!row.collapsed && <View style={{ gap: 7 }}>{children}</View>}
     </View>
   );
 }

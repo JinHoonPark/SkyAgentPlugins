@@ -1,12 +1,14 @@
 import type { ReactNode } from "react";
-import { Pressable, processColor, View } from "react-native";
+import { Platform, Pressable, processColor, Text, View } from "react-native";
+import { PROJECT_TILE_TEXT_COLOR } from "../../shared/colors.ts";
 import type { ProjectRow as ProjectModel } from "../../shared/model/tree.ts";
 import type { MotionClock } from "../motion/clock.ts";
 import type { SidebarColors } from "../theme.ts";
 import { CollapseChevron } from "./collapse-chevron.tsx";
 import { HighlightedName } from "./highlighted-name.tsx";
 import {
-  PROJECT_CHEVRON_GAP, PROJECT_CHEVRON_SIZE, PROJECT_INSET, RowButton, RowTypeIcon, useRowHover, WORKSPACE_GUIDE_LEFT,
+  PROJECT_CHEVRON_GAP, PROJECT_CHEVRON_SIZE, PROJECT_INSET, PROJECT_TILE_SLOT_SIZE,
+  RowButton, RowIconSlot, useRowHover, WORKSPACE_GUIDE_LEFT,
 } from "./row-controls.tsx";
 import { StatusMark } from "./status-mark.tsx";
 
@@ -38,6 +40,7 @@ function projectShimmerColor(colors: SidebarColors): string {
 
 export function ProjectRow({ row, colors, clock, compact, menuOpen, onToggle, onCreate, onOpenMenu, children }: ProjectRowProps) {
   const hover = useRowHover();
+  const backgroundColor = hover.isHovered ? colors.surface1 : undefined;
   const runningClock = row.isRunning ? clock : undefined;
   return (
     <View>
@@ -46,8 +49,8 @@ export function ProjectRow({ row, colors, clock, compact, menuOpen, onToggle, on
         accessible={false}
         {...hover.row}
         style={{
-          height: 30, marginTop: 1, paddingRight: 6, borderRadius: 6, flexDirection: "row", alignItems: "center",
-          backgroundColor: hover.isHovered ? colors.surface1 : undefined,
+          height: 34, paddingRight: 6, borderRadius: 6, flexDirection: "row", alignItems: "center",
+          backgroundColor,
         }}
       >
         <Pressable
@@ -61,11 +64,24 @@ export function ProjectRow({ row, colors, clock, compact, menuOpen, onToggle, on
           <View style={{ width: PROJECT_CHEVRON_SIZE, marginRight: PROJECT_CHEVRON_GAP }}>
             <CollapseChevron collapsed={row.collapsed} color={colors.foregroundMuted} size={PROJECT_CHEVRON_SIZE} />
           </View>
-          <RowTypeIcon icon="Folder" colors={colors} clock={runningClock} />
+          <RowIconSlot size={PROJECT_TILE_SLOT_SIZE} colors={colors} clock={runningClock}>
+            <View style={{ width: 18, height: 18, borderRadius: 5, backgroundColor: row.avatar.color, overflow: "hidden" }}>
+              <Text style={{
+                fontSize: 11, fontWeight: "700", color: PROJECT_TILE_TEXT_COLOR, lineHeight: 18,
+                textAlign: "center", includeFontPadding: false,
+              }}>
+                {row.avatar.initial}
+              </Text>
+            </View>
+          </RowIconSlot>
           <HighlightedName
             name={row.name} match={row.match} colors={colors} color={colors.foreground}
             fontSize={13.5} weight="600"
-            shimmer={runningClock ? { clock: runningClock, baseColor: projectShimmerColor(colors) } : undefined}
+            shimmer={runningClock ? {
+              clock: runningClock,
+              baseColor: projectShimmerColor(colors),
+              rowBackgroundColor: backgroundColor ?? colors.surface0,
+            } : undefined}
           />
           <View style={{ flex: 1 }} />
           {row.collapsed && row.statusCollection.length > 0 && (
@@ -76,7 +92,7 @@ export function ProjectRow({ row, colors, clock, compact, menuOpen, onToggle, on
             </View>
           )}
         </Pressable>
-        {(compact || hover.isHovered || menuOpen) && (
+        {(Platform.OS !== "web" || compact || hover.isHovered || menuOpen) && (
           <>
             <RowButton icon="Plus" label="새 워크스페이스" colors={colors} onPress={onCreate} hover={hover.add} />
             <RowButton icon="Ellipsis" label="프로젝트 메뉴" colors={colors} onPress={onOpenMenu} hover={hover.menu} expanded={menuOpen} />
@@ -86,7 +102,7 @@ export function ProjectRow({ row, colors, clock, compact, menuOpen, onToggle, on
       {!row.collapsed && row.workspaces.length > 0 && (
         <View style={{ position: "relative" }}>
           <View pointerEvents="none" style={{
-            position: "absolute", left: WORKSPACE_GUIDE_LEFT, top: 0, bottom: 6, width: 1, backgroundColor: colors.border,
+            position: "absolute", left: WORKSPACE_GUIDE_LEFT, top: 0, bottom: 4, width: 1, backgroundColor: colors.border,
           }} />
           {children}
         </View>

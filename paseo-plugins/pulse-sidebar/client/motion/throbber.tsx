@@ -4,14 +4,11 @@ import type { ViewStyle } from "react-native";
 import type { MotionClock } from "./clock.ts";
 import { RUNNING_RING_PERIOD_MS } from "./phase.ts";
 
-export const RUNNING_RING_SIZE = 20;
-
-const ring: ViewStyle = {
-  position: "absolute", top: 0, left: 0, width: RUNNING_RING_SIZE, height: RUNNING_RING_SIZE,
-  borderRadius: RUNNING_RING_SIZE / 2, borderWidth: 1.5,
-};
-
-export function RunningRing({ clock, color }: { clock: MotionClock; color: string }) {
+export function RunningRing({ clock, color, size }: { clock: MotionClock; color: string; size: number }) {
+  const ring: ViewStyle = {
+    position: "absolute", top: 0, left: 0, width: size, height: size,
+    borderRadius: size / 2, borderWidth: 1.5,
+  };
   const rotate = useMemo(() => Animated.modulo(clock, RUNNING_RING_PERIOD_MS).interpolate({
     inputRange: [0, RUNNING_RING_PERIOD_MS],
     outputRange: ["0deg", "360deg"],
