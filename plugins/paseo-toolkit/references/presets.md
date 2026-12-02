@@ -177,6 +177,7 @@ provider의 모델은 조회된 ID와 설명을 보여주되 별도 등급 질�
 | `open-implement` | 열린 구현 | `codex/gpt-6.2-sol [high]` | `codex/gpt-6.2-sol [high]` | 상급 | 파일 작성 | hammer / sky |
 | `light-implement` | 경량 구현 | `codex/gpt-6-luna [max]` | `codex/gpt-6-luna [max]` | 하급 | 파일 작성 | feather / sky |
 | `debug` | 디버깅 | `codex/gpt-6.2-sol [high]` | `codex/gpt-6.2-sol [high]` | 상급 | 파일 작성 | bug / sky |
+| `ui-design` | UI 디자인 | `claude/claude-opus-5-5 [high]` | `claude/claude-opus-5-5 [high]` | 상급 | 파일 작성 | palette / orange |
 | `review` | 리뷰·검증 | `codex/gpt-6.2-sol [high]` | `codex/gpt-6.2-sol [high]` | 상급 | 읽기·확인 | eye / sky |
 | `advisor` | 자문 - Codex | `codex/gpt-6.2-astra [medium]` | `codex/gpt-6.2-astra [medium]` | 최상급 | 읽기·확인 | brain / sky |
 | `advisor-claude` | 자문 - Claude | `claude/claude-fable-5-2 [medium]` | `claude/claude-fable-5-2 [medium]` | 최상급 | 읽기·확인 | brain / orange |
@@ -265,6 +266,11 @@ provider 기준이며, 폴백 provider로 등록하면 그 provider의 색을 �
 
 - `notes`: `원인 미상 결함을 재현하고 가설을 배제해 원인을 특정·최소 수정한다. 워크스페이스 밖 환경 결함도 맡는다. 원인이 분명하면 implement, 명령 실행만이면 run-command.`
 - 권한 근거: 재현 코드와 임시 로그를 넣었다 빼야 한다.
+
+### `ui-design` — UI 디자인
+
+- `notes`: `웹 프론트엔드의 화면 디자인·UI 생성에 사용 — 레이아웃·타이포·색·간격 결정, 페이지·컴포넌트의 마크업과 스타일 작성, 기존 화면 다듬기·리디자인. 상태·데이터 연동 같은 로직과 확정 시안의 이식은 implement, 판정만이면 review. | ★ 지침 : impeccable 스킬을 먼저 불러 따른다. 결과 화면을 브라우저로 띄워 스크린샷으로 확인하고 고친 뒤 넘기며, 정한 디자인 기준(색·타이포·간격)과 가정을 결과 보고에 목록으로 남긴다.`
+- 권한 근거: 마크업·스타일 파일을 만들고 고친다.
 
 ### `review` — 리뷰·검증
 
