@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { replyLayoutSchema } from "./answer.ts";
 
 export const sendReply = defineRpc({
   name: "send-reply",
@@ -9,6 +10,7 @@ export const sendReply = defineRpc({
     originKey: z.string().min(1),
     version: z.string().min(1),
     text: z.string().trim().min(1),
+    display: replyLayoutSchema.optional(),
   }),
   output: z.enum(["sent", "failed", "unknown", "pending", "busy", "stale", "answered"]),
 });

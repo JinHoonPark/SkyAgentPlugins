@@ -2,10 +2,55 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { block, components, create, data, remove, text } from "./fixtures/a2ui.mjs";
 import { validateBlock } from "../shared/validate.ts";
+import { agentUiCatalogId } from "../shared/a2ui.ts";
+import { expressBlock } from "./fixtures/express.mjs";
 
 const check = (value, known = new Map()) => validateBlock({ ...block(value), ordinal: 2 }, known);
 const valid = check([create()]).surface;
 const existing = new Map([["surface", valid]]);
+
+test("MessageDigest validates evaluated text on create and rejects invalid data updates in both formats", () => {
+  const binding = { "@path": "/label" };
+  const message = create("digest", [{ id: "root", component: "MessageDigest",
+    items: [{ from: binding, status: "확인", kind: "info", due: binding }],
+    references: [{ from: "운영팀", summary: binding }], footer: binding,
+  }], { label: "안내" });
+  message.createSurface.catalogId = agentUiCatalogId;
+  const source = 'surface("digest")\n$/label = "안내"\n' +
+    'root = MessageDigest(items=[{from: $/label, status: "확인", kind: "info", due: $/label}], ' +
+    'references=[{from: "운영팀", summary: $/label}], footer=$/label)';
+  for (const [created, invalid, update, correction] of [
+    [check([message]), check([{ ...message, createSurface: { ...message.createSurface, dataModel: {} } }]),
+      block([data("digest", " ", "/label")]), block([data("digest", "변경", "/label")])],
+    [validateBlock(expressBlock(source), new Map()),
+      validateBlock(expressBlock(source.replace('$/label = "안내"\n', "")), new Map()),
+      expressBlock('surface("digest", update=true)\n$/label = " "'),
+      expressBlock('surface("digest", update=true)\n$/label = "변경"')],
+  ]) {
+    assert.equal(created.kind, "create", JSON.stringify(created.errors));
+    assert.equal(invalid.kind, "error");
+    assert.equal(invalid.errors.length, 4);
+    const known = new Map([["digest", created.surface]]);
+    assert.equal(validateBlock(update, known).kind, "error");
+    assert.deepEqual(known.get("digest").data, { label: "안내" });
+    assert.equal(validateBlock(correction, known).kind, "update");
+  }
+});
+
+test("MessageDigest rejects nonliteral links and unreachable parts in A2UI messages", () => {
+  const item = { from: "인사팀", status: "안내", kind: "info" };
+  const reference = { from: "운영팀", summary: "참고" };
+  const digest = props => ({ id: "root", component: "MessageDigest", "@catalogId": agentUiCatalogId, ...props });
+  for (const [field, entry] of [["items", item], ["references", reference]]) {
+    for (const url of [{ "@path": "/url" }, { "@call": "formatString", args: { value: "https://example.com/a" } }]) {
+      assert.equal(check([create("digest", [digest({ [field]: [{ ...entry, url }] })])]).kind, "error");
+    }
+  }
+  const original = check([create("digest", [digest({ items: [item] })])]);
+  assert.equal(original.kind, "create");
+  const known = new Map([["digest", original.surface]]);
+  assert.equal(check([components("digest", [text("별도 항목", "extra")])], known).kind, "error");
+});
 test("accepts the eight catalog components and dynamic properties", () => {
   assert.equal(check([create("all", [
     { id: "root", component: "Column", children: ["row", "divider", "card", "button", "check"] },

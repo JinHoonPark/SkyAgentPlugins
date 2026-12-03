@@ -75,6 +75,13 @@ const components = {
   Steps: component({
     items: array(object({ label: text, detail: text, status: enumeration("done", "current", "pending", "failed") }, ["label", "status"])),
   }, ["items"], { title: text }),
+  MessageDigest: component({
+    items: array(object({
+      from: text, status: text, kind, where: text, sent: text, attachment: text, context: text, summary: text, due: text, url: stringLiteral,
+    }, ["from", "status", "kind"])),
+    references: array(object({ from: text, summary: text, where: text, url: stringLiteral }, ["from", "summary"])),
+    title: text, footer: text,
+  }, []),
 };
 
 const args: Record<string, ReturnType<typeof object>> = {

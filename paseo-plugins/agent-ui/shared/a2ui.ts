@@ -5,7 +5,7 @@ import { interpolatePieces } from "./interpolation.ts";
 export const catalogId = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 export const messageNames = ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"] as const;
 export const agentUiCatalogId = "urn:agent-ui:catalog:1";
-export const agentUiComponentNames = ["ApprovalCard", "VerdictList", "ComparisonTable", "ResultStatusList", "Diagram", "Chart", "StatTiles", "Steps"] as const;
+export const agentUiComponentNames = ["ApprovalCard", "VerdictList", "ComparisonTable", "ResultStatusList", "Diagram", "Chart", "StatTiles", "Steps", "MessageDigest"] as const;
 export const componentNames = ["Column", "Row", "Card", "Text", "Divider", "Button", "ChoicePicker", "CheckBox", ...agentUiComponentNames] as const;
 const catalogs = z.enum([catalogId, agentUiCatalogId]);
 const json = z.json();
@@ -120,6 +120,16 @@ const choiceHints = z.record(z.string(), z.strictObject({
 const chartCategory = z.string().refine(value => value.trim().length > 0, { message: "비어 있지 않은 분류명이 필요하다." });
 const chartPoint = z.strictObject({ x: chartCategory, y: z.number() });
 const chartSeries = z.strictObject({ label: requiredText, points: z.array(chartPoint).min(1) });
+const statusKind = z.enum(["success", "warning", "failure", "info"]);
+const digestUrl = z.string().refine(value => {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}, { message: "http 또는 https 주소 문자열이 필요하다." });
+const digestSender = { from: requiredText, where: requiredText.optional(), url: digestUrl.optional() };
 
 const component = z.discriminatedUnion("component", [
   z.strictObject({ ...layout, component: z.literal("Column") }),
@@ -176,7 +186,7 @@ const component = z.discriminatedUnion("component", [
     });
   }),
   z.strictObject({ ...base, component: z.literal("ResultStatusList"), title: string.optional(), items: z.array(z.strictObject({
-    label: requiredText, status: requiredText, kind: z.enum(["success", "warning", "failure", "info"]),
+    label: requiredText, status: requiredText, kind: statusKind,
   })).min(1) }),
   z.strictObject({ ...base, component: z.literal("Diagram"), source: requiredText, title: string.optional() }),
   z.strictObject({ ...base, component: z.literal("Chart"), type: z.enum(["bar", "line"]), title: requiredText,
@@ -198,11 +208,20 @@ const component = z.discriminatedUnion("component", [
   }),
   z.strictObject({ ...base, component: z.literal("StatTiles"), title: string.optional(), items: z.array(z.strictObject({
     value: requiredText, label: requiredText, delta: requiredText.optional(),
-    kind: z.enum(["success", "warning", "failure", "info"]).optional(),
+    kind: statusKind.optional(),
   })).min(1).max(6) }),
   z.strictObject({ ...base, component: z.literal("Steps"), title: string.optional(), items: z.array(z.strictObject({
     label: requiredText, detail: requiredText.optional(), status: z.enum(["done", "current", "pending", "failed"]),
   })).min(1) }),
+  z.strictObject({ ...base, component: z.literal("MessageDigest"), title: string.optional(),
+    items: z.array(z.strictObject({
+      ...digestSender, status: requiredText, kind: statusKind, due: requiredText.optional(),
+      sent: requiredText.optional(), attachment: requiredText.optional(), context: requiredText.optional(), summary: requiredText.optional(),
+    })).optional(),
+    references: z.array(z.strictObject({ ...digestSender, summary: requiredText })).optional(),
+    footer: requiredText.optional(),
+  }).refine(({ items, references }) => (items?.length ?? 0) + (references?.length ?? 0) > 0,
+    { message: "항목과 참고를 합쳐 한 건 이상 필요하다." }),
 ]);
 const version = z.literal("1.0");
 const target = { surfaceId: z.string().min(1) };

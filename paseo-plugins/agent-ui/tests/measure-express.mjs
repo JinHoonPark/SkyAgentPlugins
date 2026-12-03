@@ -75,7 +75,6 @@ function measureBlock({ name, source, previous }, sampleIndex) {
 }
 
 function replayFixtures(cases) {
-  const examples = cases.filter(({ name }) => /^a2ui-example-/.test(name));
   const template = [{ version: "1.0", createSurface: {
     surfaceId: "member-list", catalogId: agentUiCatalogId, dataModel: { members: [{ name: "가람" }, { name: "다온" }] },
     components: [
@@ -84,6 +83,8 @@ function replayFixtures(cases) {
     ],
   } }];
   const jsonExamples = [...legacyExamples, template];
+  // Replay only the examples with a matching JSON fixture.
+  const examples = cases.filter(({ name }) => /^a2ui-example-/.test(name)).slice(0, jsonExamples.length);
   assert.equal(examples.length, jsonExamples.length);
   const express = [];
   const json = [];

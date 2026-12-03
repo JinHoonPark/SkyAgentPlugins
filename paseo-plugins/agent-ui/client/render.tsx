@@ -8,11 +8,12 @@ import { repairDisplay, repairMetadata, repairState } from "../shared/repair-sta
 import { findBlock } from "../shared/timeline.ts";
 import { formatBlockError } from "../shared/validate.ts";
 import { asBoolean, display, evaluate } from "./functions.ts";
-import { approvalValue, displayInputValue, inputErrors, isInput, reconcileInputs, setApproval, setInput, setVerdict, toggleChoice, verdictValues, type Edits, type InputNode } from "./input-state.ts";
+import { approvalValue, displayInputValue, inputErrors, isInput, otherValue, reconcileInputs, setApproval, setInput, setOtherText, setVerdict, toggleChoice, verdictValues, type Edits, type InputNode } from "./input-state.ts";
 import { ApprovalCardView } from "./approval-card.tsx";
 import { VerdictListView } from "./verdict-list.tsx";
 import { ComparisonTableView } from "./comparison-table.tsx";
 import { ResultStatusListView } from "./result-status-list.tsx";
+import { MessageDigestView } from "./message-digest.tsx";
 import { DiagramView } from "./diagram.tsx";
 import { ChartView } from "./chart.tsx";
 import { StatTilesView } from "./stat-tiles.tsx";
@@ -23,8 +24,8 @@ import { SurfaceCard } from "./surface-card.tsx";
 import { surfaceTree, type SurfaceNode } from "../shared/surface-tree.ts";
 import { collectAnswers, buttonLabel, restoreAnswers } from "./answers.ts";
 import { paginate } from "./pagination.ts";
-import { composeAnswer } from "../shared/answer.ts";
-import { answerState, lastHumanSequence, replyLock, replyMetadata, unresolvedReplies } from "../shared/answer-state.ts";
+import { composeAnswer, otherLabel, replyLayout, type ReplyLayout } from "../shared/answer.ts";
+import { answerState, isReplyReadyStatus, lastHumanSequence, replyLock, replyMetadata, unresolvedReplies } from "../shared/answer-state.ts";
 import { sendReply } from "../shared/rpc.ts";
 import { actionDisabled, createInteraction, responsePending } from "./respond.ts";
 import { observeHistory } from "./history.ts";
@@ -49,6 +50,7 @@ function Choices({ node, view }: { node: InputNode & { part: Extract<Component, 
   const { data, colors, edits, locked, changed } = view;
   const { value, answered } = displayInputValue(node, view);
   const selected = Array.isArray(value) ? value : [];
+  const other = otherValue(edits, node);
   const chips = part.displayStyle === "chips";
   const label = display(part.label, data, scope);
   const number = view.questionNumbers.get(node.key);
@@ -62,16 +64,18 @@ function Choices({ node, view }: { node: InputNode & { part: Extract<Component, 
       value={filter} onChangeText={setFilter}
       style={{ minHeight: 36, color: colors.foreground, borderColor: colors.border, borderWidth: 1, paddingHorizontal: 8 }} />}
     <View style={{ flexDirection: chips ? "row" : "column", flexWrap: chips ? "wrap" : "nowrap", gap: chips ? 6 : 0 }}>
-      {visible.map((option, index) => {
-        const optionLabel = display(option.label, data, scope);
-        const checked = selected.includes(option.value);
-        const hint = choiceHint(part, option.value);
+      {[...visible, undefined].map((option, index) => {
+        const optionLabel = option ? display(option.label, data, scope) : otherLabel;
+        const checked = option ? selected.includes(option.value) : other !== undefined;
+        const hint = option && choiceHint(part, option.value);
         const multiple = part.variant === "multipleSelection";
+        const key = option ? part.options.indexOf(option) : "other";
+        const onPress = () => { toggleChoice(node, data, edits, option?.value); changed(); };
         const badge = hint?.recommended && <Text style={{ color: chips && checked ? colors.accentForeground : colors.accent,
           fontSize: 11, fontWeight: "700", borderWidth: 1, borderColor: chips && checked ? colors.accentForeground : colors.accent,
           borderRadius: 9, paddingHorizontal: 6, overflow: "hidden" }}>추천</Text>;
-        if (chips) return <Pressable key={part.options.indexOf(option)} accessibilityRole={multiple ? "checkbox" : "radio"}
-          disabled={locked} onPress={() => { toggleChoice(node, data, edits, option.value); changed(); }}
+        if (chips) return <Pressable key={key} accessibilityRole={multiple ? "checkbox" : "radio"}
+          accessibilityLabel={option ? undefined : otherLabel} disabled={locked} onPress={onPress}
           accessibilityState={{ checked, disabled: locked }} aria-checked={checked}
           style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 36, borderWidth: 1, borderRadius: 18,
             borderColor: checked ? colors.accent : colors.border, backgroundColor: checked ? colors.accent : colors.surface2,
@@ -79,8 +83,8 @@ function Choices({ node, view }: { node: InputNode & { part: Extract<Component, 
           <Text selectable style={{ color: checked ? colors.accentForeground : colors.foreground, flexShrink: 1 }}>{optionLabel}</Text>
           {badge}
         </Pressable>;
-        return <Pressable key={part.options.indexOf(option)} accessibilityRole={multiple ? "checkbox" : "radio"}
-          disabled={locked} onPress={() => { toggleChoice(node, data, edits, option.value); changed(); }}
+        return <Pressable key={key} accessibilityRole={multiple ? "checkbox" : "radio"}
+          accessibilityLabel={option ? undefined : otherLabel} disabled={locked} onPress={onPress}
           accessibilityState={{ checked, disabled: locked }} aria-checked={checked}
           style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 40, paddingHorizontal: 10, paddingVertical: 8,
             borderTopWidth: index ? 1 : 0, borderTopColor: colors.border, borderLeftWidth: 3,
@@ -105,6 +109,11 @@ function Choices({ node, view }: { node: InputNode & { part: Extract<Component, 
         </Pressable>;
       })}
     </View>
+    {other !== undefined && <TextInput accessibilityLabel={`${label} 기타 답변`} placeholder="기타 답변"
+      placeholderTextColor={colors.foregroundMuted} multiline={false} editable={!locked} value={other}
+      onChangeText={text => { setOtherText(edits, node, text); changed(); }}
+      style={{ minHeight: 36, color: colors.foreground, borderColor: colors.border, borderWidth: 1,
+        borderRadius: 8, paddingHorizontal: 8 }} />}
     <InputError message={view.errors.get(node.key)} colors={colors} />
   </SurfaceCard>;
 }
@@ -123,10 +132,10 @@ function Action({ label, colors, disabled, onPress }: {
   </Pressable>;
 }
 
-function SurfaceView({ surface, questionVersions, colors, interaction, readiness, lastHumanSeq, epoch, answerText, onAnswer }: {
-  surface: Surface; questionVersions: ReadonlyMap<string, string>; colors: Colors; interaction: ReturnType<typeof createInteraction>;
+function SurfaceView({ surface, surfaceId, questionVersions, colors, interaction, readiness, lastHumanSeq, epoch, answerText, onAnswer }: {
+  surface: Surface; surfaceId: string; questionVersions: ReadonlyMap<string, string>; colors: Colors; interaction: ReturnType<typeof createInteraction>;
   readiness: Parameters<typeof actionDisabled>[0]; lastHumanSeq: number; epoch: string; answerText?: string;
-  onAnswer: (kind: "send" | "draft", text: string) => void;
+  onAnswer: (kind: "send" | "draft", text: string, display?: ReplyLayout) => void;
 }) {
   const { edits } = interaction;
   const response = useSyncExternalStore(interaction.subscribe, interaction.snapshot);
@@ -156,12 +165,13 @@ function SurfaceView({ surface, questionVersions, colors, interaction, readiness
       setPage(pageByKey.get(first) ?? 0);
       return;
     }
-    onAnswer(kind, composeAnswer(latest.rows, button));
+    const text = composeAnswer(latest.rows, button, surfaceId);
+    onAnswer(kind, text, kind === "send" ? replyLayout(latest.rows, button, text) : undefined);
   }
   const waiting = responsePending(response, lastHumanSeq, epoch);
   const locked = readiness.answered || readiness.pending || waiting;
   const responseMessage = response.kind === "waiting" && !waiting ? undefined : response.message;
-  const visibleEdits = readiness.answered && answerText !== undefined ? restoreAnswers(root, data, edits, answerText) : edits;
+  const visibleEdits = readiness.answered && answerText !== undefined ? restoreAnswers(root, data, edits, answerText, surfaceId) : edits;
   const view = { data, colors, edits: visibleEdits, locked, changed: () => redraw(count => count + 1), errors,
     actionsDisabled: disabled, sendButton: (label: string) => act("send", label), questionNumbers, questionCount,
     past: readiness.answered };
@@ -176,12 +186,12 @@ function SurfaceView({ surface, questionVersions, colors, interaction, readiness
         <Action label="다음" colors={colors} disabled={current + 1 === pages.length} onPress={() => setPage(current + 1)} />
       </View>}
       {errors.size > 0 && <InputError message="표시된 입력값을 확인해 주세요." colors={colors} />}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
         <Action label="보내기" colors={colors} disabled={disabled || !answer.hasAnswer} onPress={() => act("send")} />
         <Action label="입력창에 담기" colors={colors} disabled={disabled || !answer.hasAnswer} onPress={() => act("draft")} />
       </View>
     </View>}
-    {!readiness.answered && (responseMessage || locked) &&
+    {root.part.component !== "MessageDigest" && !readiness.answered && (responseMessage || locked) &&
       <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted }}>
         {responseMessage ?? "응답 확인 중"}
       </Text>}
@@ -262,6 +272,10 @@ function Tree({ node, view, foreground }: { node: SurfaceNode; view: InputView; 
         <SurfaceCard {...{ colors, insideCard }} {...resultCardStatus(part.items)} title={cardTitle(part.title, "결과")}>
           <ResultStatusListView {...{ part, data, scope, colors }} />
         </SurfaceCard>
+      </View>;
+    case "MessageDigest":
+      return <View {...accessibility}>
+        <MessageDigestView {...{ part, data, scope, colors, insideCard }} title={cardTitle(part.title, "받은 메시지")} />
       </View>;
     case "Diagram":
       return <View {...accessibility} style={{ minWidth: 0 }}>
@@ -379,12 +393,12 @@ export function makeRenderer() {
       const state = interaction;
       const lock = replyLock(unresolvedReplies(snapshot, snapshot.epoch, answerMetadata), snapshot.epoch, surfaceId);
       const readiness = { available: !!agentStatus,
-        busy: agentStatus !== "idle", answered: version.answered && lock !== "surface", pending: !!lock };
+        busy: !isReplyReadyStatus(agentStatus), answered: version.answered && lock !== "surface", pending: !!lock };
       const lastHumanSeq = lastHumanSequence(snapshot);
-      return <SurfaceView key={identity} surface={result.surface} questionVersions={questionVersions} colors={colors} interaction={state}
-        readiness={readiness} lastHumanSeq={lastHumanSeq} epoch={snapshot.epoch} answerText={version.answerText} onAnswer={(kind, text) => {
+      return <SurfaceView key={identity} surface={result.surface} surfaceId={surfaceId} questionVersions={questionVersions} colors={colors} interaction={state}
+        readiness={readiness} lastHumanSeq={lastHumanSeq} epoch={snapshot.epoch} answerText={version.answerText} onAnswer={(kind, text, display) => {
           if (kind === "draft") void state.draft(composers, text);
-          else void state.send(reply, { agentId, surfaceId, originKey, version: version.version, text }, snapshot.lastSeq, snapshot.epoch)
+          else void state.send(reply, { agentId, surfaceId, originKey, version: version.version, text, display }, snapshot.lastSeq, snapshot.epoch)
             .then(() => store?.refresh());
         }} />;
     }

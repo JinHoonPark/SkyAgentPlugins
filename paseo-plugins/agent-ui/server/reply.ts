@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { replyMessageId } from "../shared/answer.ts";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
-import { answerState, replyLock, replyMetadata, replyRecord, unresolvedReplies, type PendingReply } from "../shared/answer-state.ts";
+import { answerState, isReplyReadyStatus, replyLock, replyMetadata, replyRecord, unresolvedReplies, type PendingReply } from "../shared/answer-state.ts";
 import type { sendReply } from "../shared/rpc.ts";
 import { readTimelineSnapshot, replayTimeline } from "../shared/timeline.ts";
 
@@ -10,13 +11,13 @@ type Request = RpcInput<typeof sendReply>;
 type Outcome = RpcOutput<typeof sendReply>;
 
 function explicitlyRejected(error: unknown) {
-  // SDK 0.17.4 discards accepted:false and throws a plain Error from this site.
+  // The SDK turns accepted:false into a plain Error (0.17.4:2730, 0.18.1:2736).
   // Transport errors, including plain Errors, originate elsewhere.
   if (!(error instanceof Error) || error.name !== "Error" || typeof error.stack !== "string") return false;
   const headline = error.message ? "Error: " + error.message : "Error";
   if (!error.stack.startsWith(headline + "\n")) return false;
   const frame = error.stack.slice(headline.length + 1).split("\n", 1)[0];
-  return /^\s*at DaemonClient\.sendAgentMessage \(.*[\\/]@getpaseo[\\/]client[\\/]dist[\\/]daemon-client\.js:2730:19\)$/.test(frame);
+  return /^\s*at DaemonClient\.sendAgentMessage \(.*[\\/]@getpaseo[\\/]client[\\/]dist[\\/]daemon-client\.js:(?:2730|2736):19\)$/.test(frame);
 }
 
 export function makeReplyHandler() {
@@ -54,11 +55,13 @@ export function makeReplyHandler() {
       if (record.answered && lock !== "surface") return "answered";
       if (lock) return "pending";
       knownPending.delete(agent.id);
-      if (current.status !== "idle" || current.activeTurn) return "busy";
+      if (!isReplyReadyStatus(current.status) || current.activeTurn) return "busy";
 
       previous = [...new Map(unresolved.map(reply => [reply.messageId, reply])).values()];
       const answerOrigin = history.versions.get(request.surfaceId)?.origin;
-      pending = { after: history.lastSeq, messageId: randomUUID(), epoch, surfaceId: request.surfaceId,
+      const nonce = randomUUID();
+      const messageId = request.display ? replyMessageId(request.surfaceId, nonce, request.display) : nonce;
+      pending = { after: history.lastSeq, messageId, epoch, surfaceId: request.surfaceId,
         originKey: request.originKey, text: request.text, ...(answerOrigin ? { answerOrigin } : {}) };
       const recordToSave = replyRecord(pending, previous);
       knownPending.set(agent.id, recordToSave);
@@ -66,7 +69,7 @@ export function makeReplyHandler() {
 
       // Read the record after refreshing status so the tail can detect a turn that started meanwhile.
       const ready = (await agent.refresh())?.agent;
-      if (ready?.id !== request.agentId || ready.status !== "idle" || ready.activeTurn || ready.archivedAt) {
+      if (ready?.id !== request.agentId || !isReplyReadyStatus(ready.status) || ready.activeTurn || ready.archivedAt) {
         return await clear() ? "busy" : "unknown";
       }
       const tail = await agent.timeline.refetch({ direction: "tail", limit: 1 });
@@ -74,7 +77,7 @@ export function makeReplyHandler() {
       if (tail.epoch !== snapshot.epoch || (tail.entries.at(-1)?.seqEnd ?? -1) !== pending.after) {
         return await clear() ? "stale" : "unknown";
       }
-      if (tail.agent && (tail.agent.id !== request.agentId || tail.agent.status !== "idle" ||
+      if (tail.agent && (tail.agent.id !== request.agentId || !isReplyReadyStatus(tail.agent.status) ||
           tail.agent.activeTurn || tail.agent.archivedAt)) {
         return await clear() ? "busy" : "unknown";
       }

@@ -1,7 +1,7 @@
-import type { Json } from "../shared/a2ui.ts";
-import { answerArrow, answerSeparator, buttonPrefix, unselected, type AnswerRow } from "../shared/answer.ts";
+import type { Json, VerdictList } from "../shared/a2ui.ts";
+import { answerArrow, answerSeparator, buttonPrefix, readOtherAnswer, unselected, type AnswerRow } from "../shared/answer.ts";
 import { display } from "./functions.ts";
-import { approvalOptions, approvalValue, inputValue, isInput, setApproval, setInput, setVerdict, verdictValues, type Edits, type InputNode } from "./input-state.ts";
+import { approvalOptions, approvalValue, inputValue, isInput, otherValue, setApproval, setInput, setVerdict, verdictValues, type Edits, type InputNode } from "./input-state.ts";
 import { walkTree, type SurfaceNode } from "../shared/surface-tree.ts";
 
 function oneLine(text: string) {
@@ -46,9 +46,10 @@ export function collectAnswers(root: SurfaceNode, data: Json, edits: Edits) {
     if (part.component === "ChoicePicker" && Array.isArray(value)) {
       total++;
       if (answered) selected++;
-      const answers = part.options.filter(option => value.includes(option.value))
+      const answers = part.options.filter(option => answered && value.includes(option.value))
         .map(option => oneLine(display(option.label, data, scope)) || oneLine(option.value));
-      rows.push({ label, answers });
+      const other = otherValue(edits, node)?.trim();
+      rows.push(other ? { label, answers, other } : { label, answers });
     } else {
       rows.push({ label, answers: answered ? [value ? yes : no] : [] });
     }
@@ -185,36 +186,107 @@ function choiceValues(node: InputNode, data: Json, answer: string) {
   if (result && options.every(({ value, visible }) => visible || !result.has(value))) return [...result];
 }
 
-export function restoreAnswers(root: SurfaceNode, data: Json, edits: Edits, message: string): Edits {
+function rowAnswer(row: AnswerRow, line: string) {
+  if (!("label" in row)) return;
+  const prefix = row.label + answerArrow;
+  if (line.startsWith(prefix)) return line.slice(prefix.length);
+}
+
+function submittedChoices(node: InputNode, data: Json, edits: Edits, row: AnswerRow, answer: string) {
+  if (answer === unselected) return [];
+  const values = choiceValues(node, data, answer);
+  if (values) return values;
+  // A duplicate label can confirm an existing, version-matched selection.
+  const edit = edits.get(node.key);
+  if (edit && edit.version === node.questionVersion && Array.isArray(edit.value) &&
+      "label" in row && row.answers.length && row.answers.join(answerSeparator) === answer) return edit.value;
+}
+
+function verdictOptions(part: VerdictList, data: Json, scope: SurfaceNode["scope"]) {
+  return part.options.map(({ id, label }) => ({ id, label: oneLine(display(label, data, scope)) }));
+}
+
+function matchesPlainBlock(root: SurfaceNode, data: Json, edits: Edits, rows: readonly AnswerRow[], lines: string[], start: number) {
+  let index = 0;
+  function read() {
+    const row = rows[index];
+    return rowAnswer(row, lines[start + index++]);
+  }
+  for (const node of walkTree(root)) {
+    const { part, scope } = node;
+    if (part.component === "ApprovalCard") {
+      const answer = read();
+      if (answer !== unselected && !uniqueOption(approvalOptions, answer ?? "")) return false;
+    } else if (part.component === "VerdictList") {
+      const heading = rows[index];
+      if (!("heading" in heading) || lines[start + index++] !== heading.heading) return false;
+      const options = verdictOptions(part, data, scope);
+      if (!part.items.every(() => {
+        const answer = read();
+        return answer === unselected || (!!answer && !!uniqueOption(options, answer));
+      })) return false;
+    } else if (isInput(node)) {
+      const row = rows[index];
+      const answer = read();
+      if (answer === undefined) return false;
+      if (part.component === "CheckBox") {
+        if (answer !== unselected && answer !== yes && answer !== no) return false;
+      } else if (!submittedChoices(node, data, edits, row, answer)) return false;
+    }
+  }
+  return true;
+}
+
+export function restoreAnswers(root: SurfaceNode, data: Json, edits: Edits, message: string, surfaceId = ""): Edits {
   const { rows } = collectAnswers(root, data, edits);
   if (!rows.length) return edits;
   const lines = message.split(/\r?\n/);
-  const last = lines.at(-1);
+  const otherAnswers = lines.map(readOtherAnswer);
+  const startsBlock = (start: number) => start === 0 || (start > 0 && !lines[start - 1].trim());
+  const matchesScope = (start: number) => otherAnswers.slice(start, start + rows.length).every((other, index) =>
+    !other || (other.surfaceId === surfaceId && other.row === index + 1));
+  const scopedStarts = otherAnswers.flatMap((other, index) => {
+    if (!other || other.surfaceId !== surfaceId || other.row > rows.length) return [];
+    const start = index - other.row + 1;
+    const row = rows[other.row - 1];
+    return startsBlock(start) && start + rows.length <= lines.length && matchesScope(start) && "label" in row &&
+      other.answer.startsWith(row.label + answerArrow) ? [start] : [];
+  });
+  const isButtonAnswer = (line: string | undefined) => line?.startsWith(buttonPrefix) && [...walkTree(root)].some(node =>
+    node.part.component === "Button" && line === buttonPrefix + buttonLabel(node, data));
   const starts = [lines.length - rows.length];
-  if (lines.length > rows.length && last?.startsWith(buttonPrefix) && [...walkTree(root)].some(node =>
-    node.part.component === "Button" && last === buttonPrefix + buttonLabel(node, data))) {
+  if (lines.length > rows.length && isButtonAnswer(lines.at(-1))) {
     starts.push(starts[0] - 1);
   }
   // A draft can precede the serialized answer, separated by a blank line.
-  let candidates = starts.filter(start => start === 0 || (start > 0 && lines[start - 1] === ""));
-  if (candidates.length > 1) {
+  let candidates = starts.filter(start => startsBlock(start) && matchesScope(start));
+  const scopedStart = scopedStarts.at(-1);
+  if (scopedStart !== undefined) {
+    // Only a later draft that can be read entirely as this surface's answers can replace a scoped answer.
+    const latestPlain = lines.findLastIndex((_, start) => {
+      const end = start + rows.length;
+      if (start <= scopedStart || end > lines.length || !startsBlock(start)) return false;
+      const after = end + (isButtonAnswer(lines[end]) ? 1 : 0);
+      if (after < lines.length && lines[after].trim()) return false;
+      return !otherAnswers.slice(start, end).some(Boolean) && matchesPlainBlock(root, data, edits, rows, lines, start);
+    });
+    candidates = [latestPlain < 0 ? scopedStart : latestPlain];
+  } else if (candidates.length > 1) {
     const first = rows[0];
     candidates = candidates.filter(start => "heading" in first
       ? lines[start] === first.heading
       : lines[start].startsWith(first.label + answerArrow));
   }
-  if (candidates.length !== 1) return edits;
-  const [start] = candidates;
-
   const restored = new Map(edits);
+  for (const [key, { version, value, other }] of edits) {
+    if (other !== undefined) restored.set(key, { version, value });
+  }
+  if (candidates.length !== 1) return restored;
+  const [start] = candidates;
   let index = 0;
   function readAnswer() {
     const row = rows[index];
-    const line = lines[start + index++];
-    if ("heading" in row) return;
-    const prefix = row.label + answerArrow;
-    if (!line.startsWith(prefix)) return;
-    return line.slice(prefix.length);
+    return rowAnswer(row, lines[start + index++]);
   }
 
   for (const node of walkTree(root)) {
@@ -228,7 +300,7 @@ export function restoreAnswers(root: SurfaceNode, data: Json, edits: Edits, mess
       const headingMatches = "heading" in heading && lines[start + index] === heading.heading;
       index++;
       const local = verdictValues(edits, node);
-      const options = part.options.map(({ id, label }) => ({ id, label: oneLine(display(label, data, scope)) }));
+      const options = verdictOptions(part, data, scope);
       const decisions = part.items.map(({ id }) => {
         const answer = readAnswer();
         const option = answer === unselected ? null : answer ? uniqueOption(options, answer) : undefined;
@@ -240,14 +312,26 @@ export function restoreAnswers(root: SurfaceNode, data: Json, edits: Edits, mess
         }
       }
     } else if (isInput(node)) {
-      const answer = readAnswer();
+      const other = otherAnswers[start + index];
+      const row = rows[index];
+      const rowNumber = index + 1;
+      let answer = readAnswer();
       const local = edits.get(node.key);
-      if (answer === undefined || (local && local.version === node.questionVersion)) continue;
+      if (answer === undefined) continue;
+      let otherText: string | undefined;
+      if (other && part.component === "ChoicePicker") {
+        if (other.surfaceId !== surfaceId || other.row !== rowNumber) continue;
+        if (!("label" in row)) continue;
+        answer = other.answer.slice(row.label.length + answerArrow.length);
+        otherText = other.text;
+      }
+      const scopedChoice = part.component === "ChoicePicker" && scopedStart !== undefined;
+      if (!scopedChoice && local && local.version === node.questionVersion && local.other === undefined) continue;
       if (part.component === "CheckBox") {
         if (answer === yes || answer === no) setInput(restored, node, answer === yes);
       } else {
-        const values = answer === unselected ? [] : choiceValues(node, data, answer);
-        if (values) setInput(restored, node, values);
+        const values = other && !answer ? [] : submittedChoices(node, data, edits, row, answer);
+        if (values || otherText !== undefined) setInput(restored, node, values ?? [], otherText);
       }
     }
   }

@@ -1,16 +1,38 @@
 import type { PluginTimelineTransformResult } from "@getpaseo/plugin";
 import { z } from "zod";
+import { readReplyMessageId } from "../shared/answer.ts";
 import { segmentAnswer } from "../shared/segment.ts";
 import type { AssistantItem, SurfaceHistory } from "../shared/timeline.ts";
+import { sentReplyRows } from "./reply-display.ts";
 
 export const proseKind = "agent-ui-prose";
 export const blockKind = "agent-ui-block";
+export const sentReplyKind = "agent-ui-sent-reply";
 const phase = z.enum(["streaming", "complete"]);
 export const proseRow = z.strictObject({ text: z.string(), phase });
 export const blockRow = z.strictObject({
   phase, ordinal: z.number(), raw: z.string(), closed: z.boolean(),
   messageId: z.string().optional(), answerText: z.string().optional(),
 });
+export const sentReplyRow = z.strictObject({
+  rows: z.array(z.union([
+    z.strictObject({ label: z.string(), answers: z.array(z.string()), other: z.string().optional() }),
+    z.strictObject({ heading: z.string() }),
+    z.strictObject({ button: z.string() }),
+  ])).min(1),
+});
+
+export function transformSentReply({ item, phase }: {
+  item: { text: string; messageId?: string; clientMessageId?: string };
+  phase: "streaming" | "complete";
+}): PluginTimelineTransformResult | undefined {
+  if (phase !== "complete") return;
+  const source = readReplyMessageId(item.clientMessageId) ?? readReplyMessageId(item.messageId);
+  if (!source) return;
+  const rows = sentReplyRows(item.text, source.surfaceId, source.layout);
+  if (!rows) return;
+  return { items: [{ type: "plugin", kind: sentReplyKind, version: 1, data: { rows } }] };
+}
 
 export function transformAnswer({ item, phase }: {
   item: AssistantItem; phase: "streaming" | "complete";

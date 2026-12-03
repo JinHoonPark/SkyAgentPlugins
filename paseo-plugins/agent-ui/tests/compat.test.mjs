@@ -52,7 +52,7 @@ test("both modes teach the same Express bodies in the selected fence", () => {
     assert.equal(result.kind, "create", JSON.stringify(result.errors));
     known.set(result.id, result.surface);
   }
-  assert.equal(known.size, 7);
+  assert.equal(known.size, 8);
 });
 
 test("the session hook follows the saved setting and falls back to a2ui", async () => {

@@ -15,6 +15,11 @@ const pendingSchema = z.union([
 ]);
 export type PendingReply = z.infer<typeof scopedPendingSchema>;
 
+export function isReplyReadyStatus(status: string | null) {
+  // Sending to a closed agent lets Paseo resume its persisted session.
+  return status === "idle" || status === "closed";
+}
+
 export function replyRecord(reply: PendingReply, previous: PendingReply[]) {
   return previous.length ? { ...reply, previous } : reply;
 }

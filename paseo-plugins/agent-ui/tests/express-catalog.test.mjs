@@ -46,6 +46,16 @@ test("keeps positional weight in display cards when a title is supplied", () => 
   ]);
 });
 
+test("MessageDigest positional values compile in items, references, title, footer order", () => {
+  const [{ createSurface }] = compileExpressBlock(`surface("digest")
+root = MessageDigest([{from: "인사팀", status: "확인", kind: "info"}], [{from: "운영팀", summary: "참고"}], "새 알림", "감시 중")`);
+  assert.deepEqual(createSurface.components, [{
+    id: "root", component: "MessageDigest", title: "새 알림", footer: "감시 중",
+    items: [{ from: "인사팀", status: "확인", kind: "info" }],
+    references: [{ from: "운영팀", summary: "참고" }],
+  }]);
+});
+
 test("rejects per-component catalog declarations in Express and preserves JSON compatibility", () => {
   const explicit = 'catalogId="' + agentUiCatalogId + '"';
   const header = 'surface("review")\n';

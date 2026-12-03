@@ -313,6 +313,17 @@ function templateFields(part: Component) {
         if (detail !== undefined) required(detail, ["items", index, "detail"]);
       });
       break;
+    case "MessageDigest":
+      check(part.title, "title");
+      if (part.footer !== undefined) required(part.footer, ["footer"]);
+      for (const [key, entries] of [["items", part.items], ["references", part.references]] as const) {
+        entries?.forEach((entry, index) => {
+          for (const [field, value] of Object.entries(entry)) {
+            if (field !== "kind" && field !== "url" && value !== undefined) required(value, [key, index, field]);
+          }
+        });
+      }
+      break;
     case "Button":
       check(part.action.event.userMessage, "action", "event", "userMessage");
       for (const [key, value] of Object.entries(part.action.event.context ?? {})) {
@@ -322,6 +333,10 @@ function templateFields(part: Component) {
   }
 
   return fields;
+}
+
+function isInteractive(part: Component) {
+  return part.component === "Button" || part.component === "CheckBox" || isQuestion(part);
 }
 
 function inspectTemplates(surface: Surface, report: (id: string, path: (string | number)[], reason: string) => void) {
@@ -347,7 +362,7 @@ function inspectTemplates(surface: Surface, report: (id: string, path: (string |
     if (component === "ResultStatusList" || component === "Chart" || component === "StatTiles" || component === "Steps") {
       displayOnly ??= { id, component };
     }
-    if (part.component === "Button" || part.component === "CheckBox" || isQuestion(part)) interactive ??= id;
+    if (isInteractive(part)) interactive ??= id;
     for (const { value, path, kind } of fieldsById.get(id) ?? []) {
       try {
         const evaluated = evaluateExpression(value, surface.data, scope);
@@ -426,15 +441,21 @@ export function validateBlock(block: AnswerBlock, known: ReadonlyMap<string, Sur
   };
 
   const checkTemplates = (candidate: Surface, locate: (id: string, path: (string | number)[]) => string) => {
-    const conflict = inspectTemplates(candidate, (id, path, reason) => {
-      const location = locate(id, path);
-      if (!errors.some(issue => issue.path === location && issue.reason === reason)) error(location, reason);
-    });
+    const digest = candidate.components.find(part => part.component === "MessageDigest");
+    const digestControl = digest && candidate.components.find(isInteractive);
+    const conflict = digest && digestControl ? { displayOnly: digest, interactive: digestControl.id } :
+      inspectTemplates(candidate, (id, path, reason) => {
+        const location = locate(id, path);
+        if (!errors.some(issue => issue.path === location && issue.reason === reason)) error(location, reason);
+      });
     if (conflict) {
       const { displayOnly, interactive } = conflict;
       const paths = [displayOnly.id, interactive].map(id => locate(id, ["component"]));
-      const subject = displayOnly.component === "ResultStatusList" ? "결과·상태 목록" : "표시 전용 부품(" + displayOnly.component + ")";
+      const subject = displayOnly.component === "MessageDigest" ? "받은 메시지·알림 묶음" :
+        displayOnly.component === "ResultStatusList" ? "결과·상태 목록" : "표시 전용 부품(" + displayOnly.component + ")";
       error(paths.find(path => path.endsWith(".component")) ?? paths[0], subject + "과 버튼 또는 질문·입력 부품을 같은 UI에 둘 수 없다.");
+    } else if (digest && (digest.id !== "root" || candidate.components.length !== 1)) {
+      error(locate(digest.id, ["component"]), "받은 메시지·알림 묶음은 UI의 유일한 root 부품이어야 한다.");
     }
   };
 

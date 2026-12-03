@@ -5,6 +5,7 @@ import { appendInstructions, instructions } from "../server/instructions.ts";
 import { catalogId, componentNames, functionCatalog, messageNames, messageSchemas, agentUiCatalogId, agentUiComponentNames } from "../shared/a2ui.ts";
 import { segmentAnswer } from "../shared/segment.ts";
 import { exampleCardTitles, legacyExamples } from "./fixtures/instructions-1.1.0.mjs";
+import { instructions as previousInstructions } from "./fixtures/instructions-before-message-digest.ts";
 import { compileExpressBlock, validateBlock } from "../shared/validate.ts";
 
 test("appends release instructions after existing system instructions without changing the request", () => {
@@ -47,7 +48,7 @@ test("documents the extension catalog and each tested component's fields", () =>
 
 test("uses exactly the supported release catalog in schemas and instructions", () => {
   const basic = ["Column", "Row", "Card", "Text", "Divider", "Button", "ChoicePicker", "CheckBox"];
-  const extension = ["ApprovalCard", "VerdictList", "ComparisonTable", "ResultStatusList", "Diagram", "Chart", "StatTiles", "Steps"];
+  const extension = ["ApprovalCard", "VerdictList", "ComparisonTable", "ResultStatusList", "Diagram", "Chart", "StatTiles", "Steps", "MessageDigest"];
   const messages = ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"];
   const functions = ["required", "length", "numeric", "email", "formatString", "formatNumber", "formatCurrency",
     "formatDate", "pluralize", "and", "or", "not"];
@@ -88,6 +89,7 @@ test("documents session rules, the unique phrase, and the limits of renderer act
     "행동 버튼이나 질문·입력을 섞지 않는다", "표 바로 아래 질문",
   ];
   for (const rule of rules) assert.ok(instructions().includes(rule), rule);
+  assert.match(instructions(), /^렌더러가 자동으로 붙이는 .*선택 질문의 「기타」.*직접 구성하지 않는다\.$/m);
 });
 
 test("gives subordinate sessions the plain-text rule before the direct-user choice rule", () => {
@@ -110,7 +112,7 @@ test("validates every decision, input, and result example from the injected prom
     ["decision-1", ["ChoicePicker"]], ["input-1", ["Column", "ChoicePicker", "ApprovalCard", "VerdictList"]],
     ["status-1", ["ResultStatusList"]], ["compare-1", ["Column", "ComparisonTable", "ChoicePicker"]],
     ["diagram-1", ["Diagram"]], ["visual-1", ["Column", "Chart", "StatTiles"]],
-    ["member-list", ["Column", "Text"]],
+    ["member-list", ["Column", "Text"]], ["digest-1", ["MessageDigest"]],
   ];
   assert.equal(blocks.length, examples.length);
   for (let i = 0; i < blocks.length; i++) {
@@ -148,7 +150,7 @@ test("compiles all examples in both modes with only the documented title additio
     const prompt = instructions(mode);
     assert.doesNotMatch(prompt, /JSON|@catalogId/);
     const examples = segmentAnswer(prompt).filter(part => part.kind === "block");
-    assert.equal(examples.length, 7);
+    assert.equal(examples.length, 8);
     examples.forEach((block, index) => {
       assert.ok(block.raw.startsWith("```" + tag + "\n"));
       assert.equal(block.format, "express");
@@ -160,9 +162,12 @@ test("compiles all examples in both modes with only the documented title additio
         expected[0].createSurface.components = expected[0].createSurface.components.map(part =>
           Object.hasOwn(exampleCardTitles, part.component) ? { ...part, title: exampleCardTitles[part.component] } : part);
         assert.deepEqual(withoutCatalog(messages), expected);
-      } else {
+      } else if (result.id === "member-list") {
         assert.deepEqual(result.surface.components[0].children, { path: "/members", componentId: "member" });
         assert.deepEqual(result.surface.components[1].text, { "@path": "name" });
+      } else {
+        assert.equal(result.id, "digest-1");
+        assert.deepEqual(result.surface.components.map(part => part.component), ["MessageDigest"]);
       }
     });
   }
@@ -180,7 +185,7 @@ test("diagram guidance and example default to top-down flow", () => {
 test("publishes the visual parts and one valid result example in both fence modes", () => {
   for (const [mode, fence] of [["a2ui", "a2ui-express"], ["ui", "ui"]]) {
     const prompt = instructions(mode);
-    assert.match(prompt, /^전용 부품: .*Diagram, Chart, StatTiles, Steps\.$/m);
+    assert.match(prompt, /^전용 부품: .*Diagram, Chart, StatTiles, Steps, MessageDigest\.$/m);
     assert.match(prompt, /Chart는 type\(bar 또는 line\), title, series\[\{label,points\[\{x,y\}\]\}\]가 필요하다/);
     assert.match(prompt, /unit과 highlight는 선택이다/);
     assert.match(prompt, /bar는 계열이 하나이고 y는 0 이상이다\. line은 계열이 1~3개이고 각 계열의 x 개수와 순서가 같아야 한다/);
@@ -198,5 +203,20 @@ test("publishes the visual parts and one valid result example in both fence mode
     assert.equal(parsed.surface.catalogId, agentUiCatalogId);
     assert.deepEqual(parsed.surface.components.map(part => part.component), ["Column", "Chart", "StatTiles"]);
     assert.equal(parsed.surface.components[1].type, "bar");
+  }
+});
+
+test("both fence modes publish MessageDigest rules absent from the previous instructions", () => {
+  const marker = "받은 메시지·알림 묶음 UI";
+  const rules = [
+    "전용 부품: ApprovalCard, VerdictList, ComparisonTable, ResultStatusList, Diagram, Chart, StatTiles, Steps, MessageDigest.",
+    "받은 메시지·알림 묶음(새 메시지 판정 결과, 알림 요약 등)은 MessageDigest 하나로 낸다. 그 UI의 root는 MessageDigest 하나이고, 펜스 앞뒤에 본문을 쓰지 않는다. 상태 문장은 footer에, 참고 건은 references에 넣는다.",
+    "결과·상태 목록, 받은 메시지·알림 묶음, Chart, StatTiles, Steps는 표시 전용이다. 같은 UI에 행동 버튼이나 질문·입력을 섞지 않는다. MessageDigest의 원문 링크는 원문을 열기만 하고 답을 수집하지 않는다.",
+  ];
+  for (const mode of [undefined, "ui"]) {
+    const prompt = instructions(mode);
+    assert.equal(prompt.split(marker).length - 1, 1);
+    assert.ok(!previousInstructions(mode).includes(marker));
+    for (const rule of rules) assert.ok(prompt.split("\n").includes(rule), rule);
   }
 });

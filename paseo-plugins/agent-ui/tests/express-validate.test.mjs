@@ -110,3 +110,50 @@ test("compilation output is deterministic per sample and 1,000 seeded truncation
     assert.doesNotThrow(() => validate(sample.slice(0, seed % (sample.length + 1))));
   }
 });
+test("MessageDigest rejects invalid entries and requires literal HTTP(S) links", () => {
+  const item = 'from: "인사팀", status: "확인", kind: "info"';
+  const reference = 'from: "운영팀", summary: "안내"';
+  const validate = (args, prelude = "") => validateBlock(expressBlock(
+    'surface("digest")\n' + prelude + "root = MessageDigest(" + args + ")"), new Map());
+  for (const args of [
+    "", "items=[], references=[]",
+    'items=[{status: "확인", kind: "info"}]', 'items=[{from: "인사팀", kind: "info"}]',
+    'items=[{from: "인사팀", status: "확인"}]', 'items=[{from: "인사팀", status: "확인", kind: "other"}]',
+    'items=[{from: "  ", status: "확인", kind: "info"}]', 'items=[{from: "인사팀", status: "  ", kind: "info"}]',
+    'references=[{from: "운영팀", summary: "  "}]', 'references=[{from: "운영팀"}]',
+    'items=[{' + item + ', reply: "답장"}]', 'references=[{' + reference + ', reply: "답장"}]',
+  ]) assert.equal(validate(args).kind, "error", args);
+
+  for (const [field, value] of [["items", item], ["references", reference]]) {
+    for (const url of ['"javascript:alert(1)"', '"file:///C:/a"', '"data:text/plain,a"', '"slack://open"', '"not a url"',
+      "$/url", 'formatString(value="https://example.com/a")']) {
+      assert.equal(validate(field + "=[{" + value + ", url: " + url + "}]",
+        '$/url = "https://example.com/a"\n').kind, "error", field + " " + url);
+    }
+    for (const url of ["https://example.com/a", "http://example.com/a"]) {
+      assert.equal(validate(field + "=[{" + value + ", url: " + JSON.stringify(url) + "}]").kind, "create", field + " " + url);
+    }
+  }
+});
+
+test("MessageDigest is the only part of an Express surface on create and update", () => {
+  const start = 'surface("digest")\n';
+  const digest = 'MessageDigest(items=[{from: "인사팀", status: "확인", kind: "info"}])';
+  const validate = (source, known = new Map()) => validateBlock(expressBlock(source), known);
+  for (const extra of [
+    'Button(caption, Event("apply"))\ncaption = Text("확인")',
+    'ChoicePicker("선택?", [{label: "예", value: "yes"}], [])', 'CheckBox("확인", false)',
+    'ApprovalCard("승인?", "초안 작성", "문서", true)',
+    'VerdictList("판정?", [{id: "yes", label: "반영"}], [{id: "draft", label: "초안"}])',
+    'Text("확인")',
+  ]) {
+    const result = validate(start + "root = " + digest + "\nextra = " + extra);
+    assert.equal(result.kind, "error", extra);
+    assert.match(result.errors[0].reason, /받은 메시지·알림 묶음/, extra);
+    if (!extra.startsWith("Text")) assert.match(result.errors[0].reason, /버튼 또는 질문·입력 부품/, extra);
+  }
+  assert.equal(validate(start + 'root = Column([digest])\ndigest = ' + digest).kind, "error");
+  const original = validate(start + "root = " + digest);
+  const update = validate('surface("digest", update=true)\nextra = Text("확인")', new Map([["digest", original.surface]]));
+  assert.equal(update.kind, "error");
+});

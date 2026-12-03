@@ -4,6 +4,8 @@ import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/d
 import { actionDisabled, createInteraction, responsePending } from "../client/respond.ts";
 import contribute from "../index.server.ts";
 import { makeReplyHandler } from "../server/reply.ts";
+import { composeAnswer, readReplyMessageId, replyLayout } from "../shared/answer.ts";
+import { transformSentReply } from "../client/transform.ts";
 import { answerState, replyLock, replyMetadata, unresolvedReplies } from "../shared/answer-state.ts";
 import { sendReply } from "../shared/rpc.ts";
 import { replayTimeline } from "../shared/timeline.ts";
@@ -46,12 +48,57 @@ test("the reply RPC accepts only the scoped fields and uses its host agent", asy
     addHook: () => () => {}, on: () => () => {}, registerSettings: () => ({ read: async () => ({ status: "invalid" }) }),
     handle(contract, handler) { assert.equal(contract, sendReply); call = handler; },
   });
-  const input = request(original);
+  const text = request(original).text;
+  const input = { ...request(original), display: replyLayout([{ label: "고를까요?", answers: ["안"] }], undefined, text) };
   assert.equal(sendReply.input.safeParse({ ...input, url: "https://example.invalid" }).success, false);
   const context = { paseo: { agents: { ref(id) { assert.equal(id, original.id); return original; } } } };
   assert.equal(await call(input, context), "sent");
   assert.deepEqual(original.sent.map(message => message.text), [input.text]);
+  assert.equal(readReplyMessageId(original.sent[0].messageId).surfaceId, input.surfaceId);
   close();
+});
+
+test("the reply handler sends when the agent stays closed through the final timeline read", async () => {
+  const handle = agent();
+  handle.state.status = "closed";
+  const read = handle.timeline.refetch;
+  handle.timeline.refetch = async options => ({ ...await read(options), agent: { ...handle.state } });
+  const input = request(handle);
+  assert.equal(await makeReplyHandler()(handle, input), "sent");
+  assert.deepEqual(handle.sent.map(message => message.text), [input.text]);
+});
+
+test("the reply handler keeps blocking other agent statuses at each readiness check", async () => {
+  for (const status of ["initializing", "running", "error"]) {
+    for (const [stage, refreshRead] of [["current", 1], ["ready", 2], ["tail", 0]]) {
+      const handle = agent();
+      let reads = 0;
+      handle.refresh = async () => ({ agent: { ...handle.state,
+        status: ++reads === refreshRead ? status : "idle" } });
+      const read = handle.timeline.refetch;
+      handle.timeline.refetch = async options => ({ ...await read(options),
+        ...(options.limit === 1 ? { agent: { ...handle.state, status: stage === "tail" ? status : "idle" } } : {}) });
+      assert.equal(await makeReplyHandler()(handle, request(handle)), "busy", status + " at " + stage);
+      assert.deepEqual(handle.sent, []);
+    }
+  }
+});
+
+test("direct send preserves the chosen comma boundaries while delivering identical text", async () => {
+  const rows = [{ label: "범위", answers: ["안 A", "안 B"], other: "직접 입력" }, { label: "알림", answers: [] }];
+  const text = composeAnswer(rows, undefined, "surface");
+  for (const selection of [rows, [{ ...rows[0], answers: ["안 A, 안 B"] }, rows[1]]]) {
+    const handle = agent();
+    const composed = composeAnswer(selection, undefined, "surface");
+    assert.equal(composed, text);
+    const display = replyLayout(selection, undefined, composed);
+    const input = sendReply.input.parse({ ...request(handle), text: composed, display });
+    assert.equal(await makeReplyHandler()(handle, input), "sent");
+    assert.equal(handle.sent[0].text, text);
+    const item = { type: "user_message", text: handle.sent[0].text, clientMessageId: handle.sent[0].messageId };
+    const result = transformSentReply({ item, phase: "complete" });
+    assert.deepEqual(result?.items[0].data.rows, selection);
+  }
 });
 
 test("rejects old or missing UI, another agent, answered UI, and ongoing work", async () => {
@@ -384,14 +431,54 @@ test("unlocks after the SDK receives an explicit rejection with a reason", async
   }
 });
 
+test("lets a closed reply retry after a Paseo 0.18.1 resume rejection", async () => {
+  const handle = agent();
+  handle.state.status = "closed";
+  const input = request(handle);
+  const interaction = createInteraction();
+  const flags = { available: true, busy: false, answered: false, pending: false };
+  interaction.edits.set("field", { version: "field", value: ["one"] });
+
+  const rejection = new Error("persisted session load failed");
+  rejection.stack = `${rejection}\n    at DaemonClient.sendAgentMessage (file:///C:/example-app/node_modules/@getpaseo/client/dist/daemon-client.js:2736:19)`;
+  const deliver = handle.send;
+  let attempts = 0;
+  handle.send = async (...args) => {
+    if (++attempts === 1) throw rejection;
+    return deliver(...args);
+  };
+  const reply = makeReplyHandler();
+  const outcomes = [];
+  const call = async input => {
+    const outcome = await reply(handle, input);
+    outcomes.push(outcome);
+    return outcome;
+  };
+
+  await interaction.send(call, input, 2, "test");
+  assert.deepEqual(outcomes, ["failed"]);
+  assert.equal(handle.metadata[replyMetadata], null);
+  assert.equal(actionDisabled(flags, interaction.snapshot(), 2, "test"), false);
+  assert.deepEqual(interaction.edits.get("field").value, ["one"]);
+
+  await interaction.send(call, input, 2, "test");
+  assert.deepEqual(outcomes, ["failed", "sent"]);
+  assert.equal(attempts, 2);
+  assert.deepEqual(handle.sent.map(message => message.text), [input.text]);
+});
+
 test("retains the lock after timeouts, connection loss, and unclassified transport errors", async () => {
+  const nearby = new Error("sendAgentMessage rejected");
+  nearby.stack = `${nearby}\n    at DaemonClient.sendAgentMessage (file:///C:/example-app/node_modules/@getpaseo/client/dist/daemon-client.js:2735:19)`;
   const errors = [
+    nearby,
     new DaemonConnectionError("No response", "DAEMON_REQUEST_TIMEOUT"),
     new DaemonConnectionError("Transport closed", "DAEMON_CONNECTION_LOST", { outcome: "unknown" }),
     new Error("sendAgentMessage rejected"),
   ];
   for (const error of errors) {
     const handle = agent();
+    handle.state.status = "closed";
     const input = request(handle);
     let attempts = 0;
     handle.send = async () => { attempts++; throw error; };
