@@ -140,8 +140,8 @@ provider의 모델은 조회된 ID와 설명을 보여주되 별도 등급 질�
 
 | 권한 등급 | claude | codex |
 | --- | --- | --- |
-| 읽기·확인 | `auto` | `full-access` |
-| 파일 작성 | `auto` | `full-access` |
+| 읽기·확인 | `bypassPermissions` | `full-access` |
+| 파일 작성 | `bypassPermissions` | `full-access` |
 | 명령 전권 | `bypassPermissions` | `full-access` |
 
 - **`modeId`는 2단계의 실조회 값으로 맞춘다.** 표에 없는 provider는 `inspect_provider`의
@@ -151,9 +151,8 @@ provider의 모델은 조회된 ID와 설명을 보여주되 별도 등급 질�
   해석으로 바뀌어도 그 역할의 권한 등급은 바뀌지 않는다. 폴백을 이유로 권한을 올리지 않는다. codex로 폴백하면 위 표에 따라 `modeId`가 `full-access`가 되며, 이것은 등급 상향이 아니라 provider별 대응이다.
 - **codex는 세 등급 모두 `full-access`다.** `full-access`는 네트워크 접근과 무제한 실행을
   준다. **등록 전에 사용자에게 알리고 확인받는다.**
-- **claude의 명령 전권은 명령 실행 역할에만 붙인다** — `run-command`와 `advanced-run-command`가
-  그 역할이고, 다른 역할에는 붙이지 않는다. **등록 전에 사용자에게 알리고 확인받는다.** 확인이
-  없으면 읽기·확인 등급으로 낮춰 등록하고, 명령마다 승인 프롬프트가 뜬다는 점을 알린다.
+- **claude는 세 등급 모두 `bypassPermissions`다.** `bypassPermissions`는 승인 프롬프트 없이 모든 도구
+  실행을 허용한다. **등록 전에 사용자에게 알리고 확인받는다.** 확인이 없으면 `auto`로 등록하고, 명령마다 승인 프롬프트가 뜬다는 점을 알린다.
 - claude `plan`은 어느 역할에도 쓰지 않는다. 문서 산출까지 막는다.
 - 이번 재구성을 근거로 **이미 등록된 프로필의 권한을 올리지 않는다.** 이 문서는 등록 제안
   세트이고, 기존 프로필 변경은 사용자가 요청한 범위에서만 한다.
