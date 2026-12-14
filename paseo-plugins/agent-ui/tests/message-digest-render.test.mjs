@@ -33,14 +33,14 @@ function compile(file, suffix = "") {
 }
 const loadCard = compile("surface-card.tsx");
 const loadDigest = compile("message-digest.tsx");
-const loadRender = compile("render.tsx", "\nexport { SurfaceView };");
+const loadRender = compile("render.tsx");
 
 function renderer(surface = sample, open = async () => {}) {
   const opened = [];
   const answersSent = [];
   let failedLinks = new Set();
   const modules = {
-    react: { ...React, useEffect: effect => effect(), useMemo: compute => compute(),
+    react: { ...React, useEffect: effect => effect(), useLayoutEffect: effect => effect(), useRef: value => ({ current: value }), useMemo: compute => compute(),
       useState: initial => [initial, () => {}], useSyncExternalStore: (_, get) => get() },
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable", Switch: "Switch", Image: "Image" },
     "@getpaseo/plugin/client": { async openExternalUrl(url) { opened.push(url); await open(url); } },

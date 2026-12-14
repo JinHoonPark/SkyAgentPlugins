@@ -53,7 +53,7 @@ test("rejects invalid ranges, series, tiles and step statuses", () => {
   ]) assert.equal(validate([part]).kind, "error", JSON.stringify(part));
 });
 
-test("rejects all nine display-only and interactive combinations at creation", () => {
+test("accepts all nine display-only and interactive combinations at creation", () => {
   const inputs = [
     [{ id: "choice", component: "ChoicePicker", label: "고를까요?", value: [], options: [{ label: "예", value: "yes" }] }],
     [{ id: "check", component: "CheckBox", label: "확인", value: false }],
@@ -64,10 +64,10 @@ test("rejects all nine display-only and interactive combinations at creation", (
     const result = validate(child ? [part, input, child] : [part, input]);
     return [part.component, input.component, result.kind];
   }));
-  assert.deepEqual(verdicts, [bar, stats, steps].flatMap(part => inputs.map(([input]) => [part.component, input.component, "error"])));
+  assert.deepEqual(verdicts, [bar, stats, steps].flatMap(part => inputs.map(([input]) => [part.component, input.component, "create"])));
 });
 
-test("rejects adding a question to an existing chart and still allows a comparison with a question", () => {
+test("accepts adding a question to an existing chart and still allows a comparison with a question", () => {
   const choice = { id: "choice", component: "ChoicePicker", label: "고를까요?", value: [], options: [{ label: "예", value: "yes" }] };
   const comparison = { id: "comparison", component: "ComparisonTable", targets: ["안"], rows: [{ criterion: "값", cells: ["3"] }] };
   assert.equal(validate([comparison, choice]).kind, "create");
@@ -77,8 +77,8 @@ test("rejects adding a question to an existing chart and still allows a comparis
   const changed = validateBlock(block([components("visuals", [
     { id: "root", component: "Column", children: [bar.id, choice.id] }, choice,
   ])]), known);
-  assert.equal(changed.kind, "error");
-  assert.ok(changed.errors[0].path.endsWith(".component"));
+  assert.equal(changed.kind, "update");
+  assert.ok(changed.surface.components.some(part => part.id === choice.id));
   assert.deepEqual(known.get("visuals"), initial.surface);
 });
 

@@ -20,7 +20,7 @@ export function providePaseoHost(root) {
         hostImports.add(specifier);
         return { url: provided, shortCircuit: true };
       }
-      if (specifier === "node:crypto") return nextResolve(specifier, context);
+      if (["node:child_process", "node:crypto", "node:fs/promises", "node:os", "node:path"].includes(specifier)) return nextResolve(specifier, context);
       assert.ok(specifier.startsWith("./") || specifier.startsWith("../"), "Unexpected module: " + specifier);
       const resolved = nextResolve(specifier, context);
       assert.ok(inside(resolved.url), "Module escaped package: " + resolved.url);

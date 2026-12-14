@@ -1,7 +1,7 @@
 import { useAgent, useComposers, usePaseo, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Markdown, StreamedText } from "@getpaseo/plugin/client/ui";
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Pressable, Switch, Text, TextInput, View } from "react-native";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Platform, Pressable, Switch, Text, TextInput, View, type TextInputKeyPressEvent } from "react-native";
 import type { z } from "zod";
 import { choiceHint, type Component, type Json, type Surface } from "../shared/a2ui.ts";
 import { repairDisplay, repairMetadata, repairState } from "../shared/repair-state.ts";
@@ -21,7 +21,7 @@ import { StepsView } from "./steps.tsx";
 import { stepsSummary } from "./steps-state.ts";
 import { cardHeaderTint, questionHeading, resultCardStatus } from "./card-header.ts";
 import { SurfaceCard } from "./surface-card.tsx";
-import { surfaceTree, type SurfaceNode } from "../shared/surface-tree.ts";
+import { surfaceTree, walkTree, type SurfaceNode } from "../shared/surface-tree.ts";
 import { collectAnswers, buttonLabel, restoreAnswers } from "./answers.ts";
 import { paginate } from "./pagination.ts";
 import { composeAnswer, otherLabel, replyLayout, type ReplyLayout } from "../shared/answer.ts";
@@ -40,9 +40,78 @@ const align = { start: "flex-start", end: "flex-end", center: "center", stretch:
 
 type InputView = {
   data: Json; colors: Colors; edits: Edits; locked: boolean; changed: () => void;
-  errors: ReadonlyMap<string, string>; actionsDisabled: boolean; sendButton: (label: string) => void;
-  questionNumbers: ReadonlyMap<string, number>; questionCount: number; past: boolean;
+  errors: ReadonlyMap<string, string>; actionsDisabled: boolean; answer: (kind: "send" | "draft") => void; sendButton: (label: string) => void;
+  otherFocus: (node: InputNode, focused: boolean) => void;
+  questionNumbers: ReadonlyMap<string, number>; questionCount: number; past: boolean; preview?: boolean;
 };
+
+function canUseOtherShortcut(node: InputNode, view: Pick<InputView, "locked" | "actionsDisabled" | "edits">) {
+  return !view.locked && !view.actionsDisabled && !!otherValue(view.edits, node)?.trim();
+}
+
+type PointerSignal = { pointerId?: number; buttons?: number; target?: unknown };
+type PointerHost = {
+  addEventListener: (type: string, listener: (event: PointerSignal) => void, capture: boolean) => void;
+  removeEventListener: (type: string, listener: (event: PointerSignal) => void, capture: boolean) => void;
+};
+
+function useShortcutPressHold(visible: boolean, eligible: boolean) {
+  const held = useRef(false);
+  const [, redraw] = useState(0);
+  const observe = visible || (held.current && eligible);
+  useLayoutEffect(() => {
+    if (!observe || Platform.OS !== "web") return;
+    const host = (globalThis as unknown as { window?: PointerHost }).window;
+    if (!host) return;
+    const pointers = new Set<number>();
+    let release: ReturnType<typeof setTimeout> | undefined;
+    function cancelRelease() {
+      if (release !== undefined) clearTimeout(release);
+      release = undefined;
+    }
+    function releaseWhenIdle() {
+      if (pointers.size) return;
+      cancelRelease();
+      // Pointerup precedes click; keep the geometry until the release task has finished.
+      release = setTimeout(() => {
+        release = undefined;
+        held.current = false;
+        redraw(count => count + 1);
+      }, 0);
+    }
+    function down(event: PointerSignal) {
+      if (event.pointerId === undefined) return;
+      cancelRelease();
+      pointers.add(event.pointerId);
+      // Record synchronously before the browser can dispatch the focused input's blur.
+      held.current = true;
+    }
+    function up(event: PointerSignal) {
+      if (event.pointerId !== undefined && pointers.delete(event.pointerId)) releaseWhenIdle();
+    }
+    function move(event: PointerSignal) {
+      // Recover a release outside the window when the pointer returns without buttons.
+      if (event.buttons === 0) up(event);
+    }
+    function windowBlur(event: PointerSignal) {
+      if (event.target !== host || !pointers.size) return;
+      pointers.clear();
+      releaseWhenIdle();
+    }
+    const listeners = { pointerdown: down, pointerup: up, pointercancel: up, pointermove: move, blur: windowBlur };
+    for (const [type, listener] of Object.entries(listeners)) host.addEventListener(type, listener, true);
+    return () => {
+      held.current = false;
+      cancelRelease();
+      for (const [type, listener] of Object.entries(listeners)) host.removeEventListener(type, listener, true);
+    };
+  }, [observe]);
+  return held.current && eligible;
+}
+
+const otherLineHeight = 20;
+const otherMinHeight = otherLineHeight + 16;
+const otherMaxHeight = otherLineHeight * 6 + 16;
 
 function Choices({ node, view }: { node: InputNode & { part: Extract<Component, { component: "ChoicePicker" }> }; view: InputView }) {
   const [filter, setFilter] = useState("");
@@ -51,6 +120,39 @@ function Choices({ node, view }: { node: InputNode & { part: Extract<Component, 
   const { value, answered } = displayInputValue(node, view);
   const selected = Array.isArray(value) ? value : [];
   const other = otherValue(edits, node);
+  const otherInput = useRef<TextInput>(null);
+  const [otherHeight, setOtherHeight] = useState(otherMinHeight);
+  const resizeOther = (height: number) => setOtherHeight(Math.max(otherMinHeight, Math.min(otherMaxHeight, height)));
+  // React Native Web reports scrollHeight, which cannot shrink below the current textarea height.
+  function measureOther() {
+    const input = otherInput.current as unknown as {
+      style?: { height: string }; scrollHeight?: number; scrollTop: number;
+    } | null;
+    if (!input?.style || typeof input.scrollHeight !== "number") return false;
+    const { height } = input.style;
+    const { scrollTop } = input;
+    input.style.height = "0px";
+    const contentHeight = input.scrollHeight + 2;
+    input.style.height = height;
+    input.scrollTop = scrollTop;
+    resizeOther(contentHeight);
+    return true;
+  }
+  useEffect(() => {
+    if (other === undefined) resizeOther(otherMinHeight);
+    else measureOther();
+  }, [other]);
+  function otherKeyPress(event: TextInputKeyPressEvent) {
+    const key = event.nativeEvent as TextInputKeyPressEvent["nativeEvent"] & {
+      ctrlKey?: boolean; shiftKey?: boolean; isComposing?: boolean; keyCode?: number;
+    };
+    if (key.key !== "Enter") return;
+    event.stopPropagation();
+    if (key.isComposing || key.keyCode === 229 || key.shiftKey) return;
+    event.preventDefault();
+    if (!canUseOtherShortcut(node, view)) return;
+    view.answer(key.ctrlKey ? "draft" : "send");
+  }
   const chips = part.displayStyle === "chips";
   const label = display(part.label, data, scope);
   const number = view.questionNumbers.get(node.key);
@@ -110,10 +212,14 @@ function Choices({ node, view }: { node: InputNode & { part: Extract<Component, 
       })}
     </View>
     {other !== undefined && <TextInput accessibilityLabel={`${label} 기타 답변`} placeholder="기타 답변"
-      placeholderTextColor={colors.foregroundMuted} multiline={false} editable={!locked} value={other}
+      placeholderTextColor={colors.foregroundMuted} ref={otherInput} multiline blurOnSubmit={false} editable={!locked} value={other}
+      onFocus={() => view.otherFocus(node, true)} onBlur={() => view.otherFocus(node, false)}
+      onKeyPress={otherKeyPress} onLayout={measureOther} scrollEnabled={otherHeight >= otherMaxHeight}
+      onContentSizeChange={event => { if (!measureOther()) resizeOther(event.nativeEvent.contentSize.height); }}
       onChangeText={text => { setOtherText(edits, node, text); changed(); }}
-      style={{ minHeight: 36, color: colors.foreground, borderColor: colors.border, borderWidth: 1,
-        borderRadius: 8, paddingHorizontal: 8 }} />}
+      style={{ height: otherHeight, minHeight: otherMinHeight, maxHeight: otherMaxHeight, lineHeight: otherLineHeight,
+        fontSize: 14, textAlignVertical: "top", color: colors.foreground, borderColor: colors.border, borderWidth: 1,
+        borderRadius: 8, paddingHorizontal: 8, paddingVertical: 7 }} />}
     <InputError message={view.errors.get(node.key)} colors={colors} />
   </SurfaceCard>;
 }
@@ -122,36 +228,56 @@ function InputError({ message, colors }: { message?: string; colors: Colors }) {
   return message ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{message}</Text> : null;
 }
 
-function Action({ label, colors, disabled, onPress }: {
+function Action({ label, colors, disabled, onPress, shortcut, protectOtherFocus }: {
   label: string; colors: Colors; disabled: boolean; onPress: () => void;
+  shortcut?: string; protectOtherFocus?: boolean;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+  // Keep the focused Other from blurring and shrinking this button before its click.
+  const retainFocus = protectOtherFocus && shortcut && !disabled && Platform.OS === "web" ? {
+    onMouseDown: (event: { button: number; preventDefault: () => void }) => {
+      if (event.button === 0) event.preventDefault();
+    },
+  } : {};
+  return <Pressable {...retainFocus} accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
     style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 8,
       backgroundColor: colors.surface2, opacity: disabled ? 0.5 : 1 }}>
     <Text style={{ color: colors.foreground }}>{label}</Text>
+    {shortcut && <Text style={{ color: colors.foregroundMuted, fontSize: 11, lineHeight: 14, textAlign: "center" }}>{shortcut}</Text>}
   </Pressable>;
 }
 
-function SurfaceView({ surface, surfaceId, questionVersions, colors, interaction, readiness, lastHumanSeq, epoch, answerText, onAnswer }: {
+export function SurfaceView({ surface, surfaceId, questionVersions, colors, interaction, readiness, lastHumanSeq, epoch, answerText, onAnswer, preview }: {
   surface: Surface; surfaceId: string; questionVersions: ReadonlyMap<string, string>; colors: Colors; interaction: ReturnType<typeof createInteraction>;
-  readiness: Parameters<typeof actionDisabled>[0]; lastHumanSeq: number; epoch: string; answerText?: string;
+  readiness: Parameters<typeof actionDisabled>[0]; lastHumanSeq: number; epoch: string; answerText?: string; preview?: boolean;
   onAnswer: (kind: "send" | "draft", text: string, display?: ReplyLayout) => void;
 }) {
   const { edits } = interaction;
   const response = useSyncExternalStore(interaction.subscribe, interaction.snapshot);
   const disabled = actionDisabled(readiness, response, lastHumanSeq, epoch);
+  const waiting = responsePending(response, lastHumanSeq, epoch);
+  const locked = readiness.answered || readiness.pending || waiting;
   const root = useMemo(() => surfaceTree(surface, questionVersions), [surface, questionVersions]);
   const pagination = useMemo(() => root && paginate(root), [root]);
   const [page, setPage] = useState(0);
   const [checked, setChecked] = useState(false);
+  const [lastOther, setLastOther] = useState<{ node: InputNode; focused: boolean } | undefined>(undefined);
   const [, redraw] = useState(0);
   const { data } = surface;
   useEffect(() => {
     if (root) reconcileInputs(root, edits);
   }, [root, edits]);
+  const current = pagination ? Math.min(page, pagination.pages.length - 1) : 0;
+  const otherFields = pagination ? [...walkTree(pagination.pages[current])].filter(isInput)
+    .filter(node => node.part.component === "ChoicePicker" && otherValue(edits, node) !== undefined) : [];
+  const lastField = otherFields.find(node => node.key === lastOther?.node.key && node.questionVersion === lastOther.node.questionVersion);
+  useEffect(() => {
+    if (lastOther && !lastField) setLastOther(undefined);
+  }, [lastOther, lastField]);
+  const shortcutEligible = !!lastField && canUseOtherShortcut(lastField, { edits, locked, actionsDisabled: disabled });
+  const showShortcut = shortcutEligible && !!lastOther?.focused;
+  const holdShortcut = useShortcutPressHold(showShortcut, shortcutEligible);
   if (!root || !pagination) return null;
   const { pages, pageByKey, questionNumbers, questionCount } = pagination;
-  const current = Math.min(page, pages.length - 1);
   const answer = collectAnswers(root, data, edits);
   const errors = checked ? inputErrors(root, data, edits) : new Map<string, string>();
   function act(kind: "send" | "draft", button?: string) {
@@ -168,13 +294,14 @@ function SurfaceView({ surface, surfaceId, questionVersions, colors, interaction
     const text = composeAnswer(latest.rows, button, surfaceId);
     onAnswer(kind, text, kind === "send" ? replyLayout(latest.rows, button, text) : undefined);
   }
-  const waiting = responsePending(response, lastHumanSeq, epoch);
-  const locked = readiness.answered || readiness.pending || waiting;
   const responseMessage = response.kind === "waiting" && !waiting ? undefined : response.message;
   const visibleEdits = readiness.answered && answerText !== undefined ? restoreAnswers(root, data, edits, answerText, surfaceId) : edits;
   const view = { data, colors, edits: visibleEdits, locked, changed: () => redraw(count => count + 1), errors,
-    actionsDisabled: disabled, sendButton: (label: string) => act("send", label), questionNumbers, questionCount,
-    past: readiness.answered };
+    actionsDisabled: disabled, answer: act, sendButton: (label: string) => act("send", label), questionNumbers, questionCount,
+    otherFocus: (node: InputNode, focused: boolean) => setLastOther(previous => focused ? { node, focused: true } :
+      previous?.node.key === node.key && previous.node.questionVersion === node.questionVersion ? { ...previous, focused: false } : previous),
+    past: readiness.answered, preview };
+  const displayShortcut = showShortcut || holdShortcut;
   return <View style={{ gap: 10 }}>
     <Tree node={readiness.answered ? root : pages[current]} view={view} />
     {answer.rows.length > 0 && readiness.answered && <Text style={{ color: colors.foregroundMuted }}>응답됨</Text>}
@@ -187,8 +314,10 @@ function SurfaceView({ surface, surfaceId, questionVersions, colors, interaction
       </View>}
       {errors.size > 0 && <InputError message="표시된 입력값을 확인해 주세요." colors={colors} />}
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
-        <Action label="보내기" colors={colors} disabled={disabled || !answer.hasAnswer} onPress={() => act("send")} />
-        <Action label="입력창에 담기" colors={colors} disabled={disabled || !answer.hasAnswer} onPress={() => act("draft")} />
+        <Action label="보내기" colors={colors} disabled={disabled || !answer.hasAnswer} onPress={() => act("send")}
+          shortcut={displayShortcut ? "Enter" : undefined} protectOtherFocus={showShortcut} />
+        <Action label="입력창에 담기" colors={colors} disabled={disabled || !answer.hasAnswer} onPress={() => act("draft")}
+          shortcut={displayShortcut ? "Ctrl+Enter" : undefined} protectOtherFocus={showShortcut} />
       </View>
     </View>}
     {root.part.component !== "MessageDigest" && !readiness.answered && (responseMessage || locked) &&
@@ -198,15 +327,49 @@ function SurfaceView({ surface, surfaceId, questionVersions, colors, interaction
   </View>;
 }
 
-function Tree({ node, view, foreground }: { node: SurfaceNode; view: InputView; foreground?: string }) {
+function ChoiceCard({ accessibility, colors, selected, option, question, locked, past, onPress, children }: {
+  accessibility?: object; colors: Colors; selected: boolean; option: string; question?: string;
+  locked: boolean; past: boolean; onPress: () => void; children: React.ReactNode;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const active = hovered && !locked;
+  return <Pressable {...accessibility} accessibilityRole="radio" accessibilityLabel={option}
+    accessibilityHint={question} accessibilityState={{ checked: selected, disabled: locked }}
+    disabled={locked} onPress={onPress} onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+    style={{ flexGrow: 1, gap: 8, opacity: past ? 0.5 : 1, cursor: locked ? "auto" : "pointer" }}>
+    <View style={{ flexGrow: 1, gap: 10, padding: 14, borderWidth: 1, overflow: "hidden",
+      borderColor: selected ? colors.accent : active ? colors.foregroundMuted : colors.border,
+      borderRadius: 12, backgroundColor: active && !selected ? colors.surface2 : colors.surface1 }}>
+      <Text style={{ color: selected ? colors.accent : colors.foreground, fontSize: 15, fontWeight: "700" }}>{option}</Text>
+      {children}
+      {selected && <View pointerEvents="none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0,
+        backgroundColor: colors.accent, opacity: 0.08 }} />}
+    </View>
+    <View style={{ alignItems: "center" }}>
+      <View style={{ width: 20, height: 20, borderRadius: 10, borderWidth: 1.5,
+        borderColor: selected ? colors.accent : active ? colors.foreground : colors.foregroundMuted,
+        alignItems: "center", justifyContent: "center" }}>
+        {selected && <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent }} />}
+      </View>
+    </View>
+  </Pressable>;
+}
+
+function Tree({ node, view, foreground, cardQuestionAbove, itemized }: {
+  node: SurfaceNode; view: InputView; foreground?: string; cardQuestionAbove?: boolean; itemized?: boolean;
+}) {
   const { part, scope, children, insideCard } = node;
   const { data, colors } = view;
   const cardTitle = (value: Json | undefined, fallback: string) => {
     const title = display(value, data, scope);
     return title.trim() ? title : fallback;
   };
-  const child = (node: SurfaceNode | undefined, color = foreground) =>
-    node && <Tree node={node} view={view} foreground={color} />;
+  const child = (node: SurfaceNode | undefined, color = foreground, questionAbove = false) =>
+    node && <Tree node={node} view={view} foreground={color} cardQuestionAbove={questionAbove} itemized={itemized} />;
+  const cardQuestion = (input: InputNode) => <Text selectable
+    style={{ color: colors.foreground, fontSize: 16, fontWeight: "700" }}>
+    {display(input.part.label, data, input.scope)}
+  </Text>;
   const attrs = part["@accessibility"];
   const accessibility = attrs ? {
     accessibilityLabel: display(attrs.label, data, scope) || undefined,
@@ -218,24 +381,60 @@ function Tree({ node, view, foreground }: { node: SurfaceNode; view: InputView; 
     case "Column":
     case "Row": {
       const row = part.component === "Row";
-      return <View {...accessibility} style={{ flexDirection: row ? "row" : "column", gap: 10, minWidth: 0,
+      // A row containing one card group shares a question above the full row.
+      // Mixed or separated groups instead show the question at their first card.
+      const group = row ? children[0]?.cardGroup : undefined;
+      const question = group && group.input.key === children[0].key &&
+        children.every(entry => entry.cardGroup === group) ? group.input : undefined;
+      const layout = <View {...accessibility} style={{ flexDirection: row ? "row" : "column", gap: 10, minWidth: 0,
         justifyContent: justify[part.justify ?? "start"], alignItems: align[part.align ?? "stretch"] }}>
         {children.map(entry => {
           const weight = entry.part.weight;
           return <View key={entry.key} style={{ minWidth: 0, flexShrink: 1,
             flexGrow: weight ?? (part.justify === "stretch" ? 1 : undefined),
-            flexBasis: row && weight !== undefined ? 0 : undefined }}>{child(entry)}</View>;
+            flexBasis: row && weight !== undefined ? 0 : undefined }}>{child(entry, foreground, !!question)}</View>;
         })}
       </View>;
+      return question ? <View style={{ gap: 8, minWidth: 0 }}>{cardQuestion(question)}{layout}</View> : layout;
     }
-    case "Card":
+    case "Card": {
+      if (node.cardGroup) {
+        const { input } = node.cardGroup;
+        const { value, answered } = displayInputValue(input, view);
+        const selected = Array.isArray(value) && value.includes(part.option!);
+        const first = input.key === node.key;
+        return <View style={{ gap: 4, flexGrow: 1 }}>
+          {first && !cardQuestionAbove && cardQuestion(input)}
+          <ChoiceCard {...{ accessibility, colors, selected }} option={part.option!} question={part.label}
+            locked={view.locked} past={view.past} onPress={() => { setInput(view.edits, input, [part.option!]); view.changed(); }}>
+            {children[0] && <Tree node={children[0]} view={view} foreground={foreground} itemized />}
+          </ChoiceCard>
+          {!answered && !view.past && <View style={{ minHeight: 16 }}>
+            {first && <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>미선택</Text>}
+          </View>}
+          <InputError message={view.errors.get(node.key)} colors={colors} />
+        </View>;
+      }
       return <View {...accessibility} style={{ padding: 12, borderWidth: 1, borderColor: colors.border,
         borderRadius: 12, backgroundColor: colors.surface1 }}>{child(children[0])}</View>;
-    case "Text":
-      return <Text {...accessibility} selectable style={{
-        color: foreground ?? (part.variant === "caption" ? colors.foregroundMuted : colors.foreground),
-        fontSize: part.variant === "caption" ? 12 : 14, flexShrink: 1,
-      }}>{display(part.text, data, scope)}</Text>;
+    }
+    case "Text": {
+      const caption = part.variant === "caption";
+      const style = { color: foreground ?? (caption ? colors.foregroundMuted : colors.foreground),
+        fontSize: caption ? 12 : 14, flexShrink: 1 };
+      const text = display(part.text, data, scope);
+      // Inside a choice card, each line of a multi-line Text reads as its own item.
+      const lines = itemized ? text.split(/\r?\n/).filter(line => line.trim()) : [];
+      if (lines.length < 2) return <Text {...accessibility} selectable style={style}>{text}</Text>;
+      const lineHeight = caption ? 18 : 20;
+      return <View {...accessibility} style={{ gap: 6 }}>
+        {lines.map((line, index) => <View key={index} style={{ flexDirection: "row", gap: 8 }}>
+          <View style={{ width: 4, height: 4, borderRadius: 2, marginTop: (lineHeight - 4) / 2,
+            backgroundColor: colors.foregroundMuted }} />
+          <Text selectable style={{ ...style, lineHeight }}>{line}</Text>
+        </View>)}
+      </View>;
+    }
     case "Divider":
       return <View {...accessibility} style={part.axis === "vertical" ? {
         width: 1, minHeight: 16, alignSelf: "stretch", backgroundColor: colors.border,
@@ -269,13 +468,13 @@ function Tree({ node, view, foreground }: { node: SurfaceNode; view: InputView; 
       return <View {...accessibility} style={{ minWidth: 0 }}><ComparisonTableView {...{ part, data, scope, colors }} /></View>;
     case "ResultStatusList":
       return <View {...accessibility}>
-        <SurfaceCard {...{ colors, insideCard }} {...resultCardStatus(part.items)} title={cardTitle(part.title, "결과")}>
+        <SurfaceCard {...{ colors, insideCard }} {...resultCardStatus(part.items)} title={cardTitle(part.title, "결과")} inlineStatus>
           <ResultStatusListView {...{ part, data, scope, colors }} />
         </SurfaceCard>
       </View>;
     case "MessageDigest":
       return <View {...accessibility}>
-        <MessageDigestView {...{ part, data, scope, colors, insideCard }} title={cardTitle(part.title, "받은 메시지")} />
+        <MessageDigestView {...{ part, data, scope, colors, insideCard }} preview={view.preview} title={cardTitle(part.title, "받은 메시지")} />
       </View>;
     case "Diagram":
       return <View {...accessibility} style={{ minWidth: 0 }}>

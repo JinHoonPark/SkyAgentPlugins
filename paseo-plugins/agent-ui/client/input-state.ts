@@ -1,6 +1,6 @@
 import type { Component, Json, VerdictList } from "../shared/a2ui.ts";
 import { asBoolean, evaluate, readValue, resolvePath } from "./functions.ts";
-import { walkTree, type SurfaceNode } from "../shared/surface-tree.ts";
+import { answerNodes, walkTree, type SurfaceNode } from "../shared/surface-tree.ts";
 
 export type InputPart = Extract<Component, { component: "ChoicePicker" | "CheckBox" }>;
 export type InputNode = SurfaceNode & { part: InputPart };
@@ -90,7 +90,7 @@ export function displayInputValue(node: InputNode, { data, edits, past }: { data
 
 export function setInput(edits: Edits, node: InputNode, value: InputValue, other?: string) {
   const edit = { version: node.questionVersion, value: allowed(node.part, value) };
-  if (node.part.component !== "ChoicePicker" || other === undefined) {
+  if (node.part.component !== "ChoicePicker" || node.cardChoice || other === undefined) {
     edits.set(node.key, edit);
     return;
   }
@@ -100,12 +100,12 @@ export function setInput(edits: Edits, node: InputNode, value: InputValue, other
 export function setOtherText(edits: Edits, node: InputNode, text: string) {
   const edit = edits.get(node.key);
   if (edit && otherValue(edits, node) !== undefined) {
-    edits.set(node.key, { ...edit, other: text.replace(/\r\n|[\r\n\u2028\u2029]/g, " ") });
+    edits.set(node.key, { ...edit, other: text.replace(/\r\n|[\r\u2028\u2029]/g, "\n") });
   }
 }
 
 export function toggleChoice(node: InputNode, data: Json, edits: Edits, option?: string) {
-  if (node.part.component !== "ChoicePicker") return;
+  if (node.part.component !== "ChoicePicker" || node.cardChoice) return;
   const { value } = inputValue(node, data, edits);
   if (!Array.isArray(value)) return;
   const other = otherValue(edits, node);
@@ -121,7 +121,7 @@ export function toggleChoice(node: InputNode, data: Json, edits: Edits, option?:
 export function reconcileInputs(root: SurfaceNode, edits: Edits) {
   if (!edits.size) return;
   const retained = new Set<string>();
-  for (const node of walkTree(root)) {
+  for (const node of answerNodes(root)) {
     if (node.part.component === "ApprovalCard") {
       if (approvalValue(edits, node)) retained.add(approvalKey(node));
     } else if (node.part.component === "VerdictList") {
@@ -156,7 +156,7 @@ function validationValue(node: InputNode, data: Json, edits: Edits) {
 export function inputErrors(root: SurfaceNode, data: Json, edits: Edits) {
   const nodes = [...walkTree(root)];
   let current = data;
-  for (const node of nodes.filter(isInput)) {
+  for (const node of [...answerNodes(root)].filter(isInput)) {
     const path = binding(node);
     if (!path) continue;
     current = writeValue(current, path, validationValue(node, data, edits));

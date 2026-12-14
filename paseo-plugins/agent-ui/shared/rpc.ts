@@ -14,3 +14,10 @@ export const sendReply = defineRpc({
   }),
   output: z.enum(["sent", "failed", "unknown", "pending", "busy", "stale", "answered"]),
 });
+
+// SPIKE: the daemon owns the default Playground working directory.
+export const playgroundCwd = defineRpc({
+  name: "playground-cwd",
+  input: z.strictObject({}),
+  output: z.string().min(1),
+});

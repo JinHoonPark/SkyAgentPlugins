@@ -12,16 +12,18 @@ const details = [
   ["sent", "보낸 것"], ["attachment", "첨부"], ["context", "앞선 대화"], ["summary", "요점"],
 ] as const;
 
-export function MessageDigestView({ part, data, scope, colors, insideCard, title }: {
+export function MessageDigestView({ part, data, scope, colors, insideCard, title, preview }: {
   part: Extract<Component, { component: "MessageDigest" }>; data: Json; scope: Scope; colors: PartColors;
-  insideCard: boolean; title: string;
+  insideCard: boolean; title: string; preview?: boolean;
 }) {
   const [failedLinks, setFailedLinks] = useState<ReadonlySet<string>>(() => new Set());
   const text = (value: Json) => display(value, data, scope);
   const items = part.items ?? [];
   const references = part.references ?? [];
   const linkKey = (group: "items" | "references", index: number, url: string) => JSON.stringify([group, index, url]);
-  const link = (url: string, key: string) => <Text accessibilityRole="link" style={{ color: colors.accent,
+  const link = (url: string, key: string) => preview
+    ? <Text style={{ color: colors.foregroundMuted, flexShrink: 0 }}>원문</Text>
+    : <Text accessibilityRole="link" style={{ color: colors.accent,
     textDecorationLine: "underline", flexShrink: 0 }} onPress={async () => {
     let failed = false;
     try { await openExternalUrl(url); } catch { failed = true; }

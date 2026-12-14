@@ -17,7 +17,7 @@ const blocks = source => segmentAnswer(source).filter(part => part.kind === "blo
 const ready = values => ({ read: async () => ({ status: "ready", revision: "1", values }) });
 
 test("the compatibility setting is off by default and selects exactly one fence language", async () => {
-  assert.deepEqual(answerSettings.schema.parse({}), { betterPaseoCompat: false });
+  assert.deepEqual(answerSettings.schema.parse({}), { betterPaseoCompat: false, templates: [] });
   assert.equal(answerSettings.scope, "host");
   assert.equal(fenceLanguage({ betterPaseoCompat: false }), "a2ui");
   assert.equal(fenceLanguage({ betterPaseoCompat: true }), "ui");
@@ -43,7 +43,8 @@ test("both modes teach the same Express bodies in the selected fence", () => {
   assert.deepEqual([...new Set(openings(on))], ["```ui"]);
   assert.match(on, /마지막 답변에 ui 코드 펜스/);
   assert.match(on, /펜스 안에 Express 문장을 쓴다/);
-  assert.match(on, /UI 블록을 쓰지 않는다/);
+  assert.match(on, /UI는 사용자와 직접 대화할 때만 쓴다/);
+  assert.match(on, /사용자와 직접 대화하지 않으면 결정 요청도 상위 에이전트에게 일반 텍스트로만 보낸다/);
   const bodies = prompt => blocks(prompt).map(block => block.body);
   assert.deepEqual(bodies(on), bodies(off));
   const known = new Map();
@@ -52,7 +53,7 @@ test("both modes teach the same Express bodies in the selected fence", () => {
     assert.equal(result.kind, "create", JSON.stringify(result.errors));
     known.set(result.id, result.surface);
   }
-  assert.equal(known.size, 8);
+  assert.equal(known.size, 9);
 });
 
 test("the session hook follows the saved setting and falls back to a2ui", async () => {

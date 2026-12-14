@@ -1,4 +1,4 @@
-import { answerArrow, answerSeparator, buttonPrefix, composeAnswer, readOtherAnswer, unselected,
+import { answerArrow, answerSeparator, buttonPrefix, composeAnswer, readOtherAnswer, splitAnswerLines, unselected,
   type AnswerRow, type ReplyLayout, type SentReplyRow } from "../shared/answer.ts";
 
 function readChoices(text: string, lengths: readonly number[]) {
@@ -21,7 +21,7 @@ export function sentReplyRows(text: string, surfaceId: string, layout: ReplyLayo
   // The send RPC trims the body. Restore only the whitespace recorded by the sender.
   if (!text || text.trim() !== text) return;
   const original = (layout.leading ?? "") + text + (layout.trailing ?? "");
-  const lines = original.split("\n");
+  const lines = splitAnswerLines(original);
   if (lines.length !== layout.rows.length + Number(layout.button)) return;
   const rows: AnswerRow[] = [];
   for (const [index, shape] of layout.rows.entries()) {

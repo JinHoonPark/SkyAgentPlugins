@@ -241,17 +241,27 @@ test("validates composed status/action mixtures, including nested and repeated u
     const child = { ...action, id: "action" };
     const root = { ...layout, children: ["status", "nested"] };
     const parts = [root, stat, nested, child, text("표시", "label")];
-    assert.equal(validateBlock(block([vendorCreate(parts)]), new Map()).kind, "error");
-    assert.equal(validateBlock(block([components("vendor", parts.filter(part => part.id !== "status"))]), known).kind, "error");
+    const created = validateBlock(block([vendorCreate(parts)]), new Map());
+    assert.equal(created.kind, "create");
+    const updated = validateBlock(block([components("vendor", parts.filter(part => part.id !== "status"))]), known);
+    assert.equal(updated.kind, "update");
+    assert.deepEqual(updated.surface.components.find(part => part.id === "root"), root);
+    assert.deepEqual(updated.surface.components.find(part => part.id === "nested"), nested);
+    assert.deepEqual(updated.surface.components.find(part => part.id === "action"), created.surface.components.find(part => part.id === "action"));
     assert.deepEqual(known.get("vendor"), initial.surface);
+    assert.deepEqual(initial.surface.components.find(part => part.id === "root"), layout);
   }
   const repeated = { id: "repeated", component: "Column", children: { componentId: "action", path: "/items" } };
   const dormant = validateBlock(block([vendorCreate([{ ...layout, children: ["status", "repeated"] },
     stat, repeated, { ...approval, id: "action" }], { items: [] })]), new Map());
   assert.equal(dormant.kind, "create");
-  const active = validateBlock(block([data("vendor", [{}], "/items")]), new Map([["vendor", dormant.surface]]));
-  assert.equal(active.kind, "error");
-  assert.equal(active.errors[0].path, "$[0].updateDataModel.value");
+  const repeatedKnown = new Map([["vendor", dormant.surface]]);
+  const active = validateBlock(block([data("vendor", [{}], "/items")]), repeatedKnown);
+  assert.equal(active.kind, "update");
+  assert.deepEqual(active.surface.data, { items: [{}] });
+  assert.deepEqual(active.surface.components, dormant.surface.components);
+  assert.deepEqual(repeatedKnown.get("vendor"), dormant.surface);
+  assert.deepEqual(dormant.surface.data, { items: [] });
   assert.equal(validateBlock(block([vendorCreate([{ ...layout, children: ["table", "action"] },
     { ...comparison, id: "table" }, { ...approval, id: "action" }])]), new Map()).kind, "create");
 });

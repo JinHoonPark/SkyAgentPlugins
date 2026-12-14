@@ -19,9 +19,10 @@ import { findBlock, replayTimeline } from "../shared/timeline.ts";
 import { validateBlock } from "../shared/validate.ts";
 import { block, components, create, entry, fenced } from "./fixtures/a2ui.mjs";
 import { expressBlock } from "./fixtures/express.mjs";
+import { action as renderedAction, clientRenderer, label as renderedLabel } from "./fixtures/client-renderer.mjs";
 
 const source = readFileSync(new URL("../client/render.tsx", import.meta.url), "utf8");
-const { outputText } = ts.transpileModule(source + "\nexport { SurfaceView, Choices };", {
+const { outputText } = ts.transpileModule(source + "\nexport { Choices };", {
   fileName: "render.tsx",
   compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
 });
@@ -35,7 +36,7 @@ function renderer(surface, interaction = respond.createInteraction(), hostModule
       const index = cursor++;
       if (index === states.length) states.push(initial);
       return [states[index], value => { states[index] = typeof value === "function" ? value(states[index]) : value; }];
-    }, useMemo: compute => compute(), useEffect: effect => effect(), useSyncExternalStore: (_, get) => get() },
+    }, useRef: value => ({ current: value }), useMemo: compute => compute(), useEffect: effect => effect(), useLayoutEffect: effect => effect(), useSyncExternalStore: (_, get) => get() },
     "react-native": { View: "View", Text: "Text", TextInput: "TextInput", Pressable: "Pressable" },
     "./surface-card.tsx": { SurfaceCard: "SurfaceCard" },
     "./card-header.ts": { cardHeaderTint: () => "", questionHeading: () => "" },
@@ -159,7 +160,16 @@ test("right-aligns the send and draft actions on every wrapped line", () => {
   assert.equal(actionRow.props.style.justifyContent, "flex-end");
 });
 
-test("appends Other to each ChoicePicker and opens one single-line input only for that question", () => {
+test("the gallery preview renders the same text and actions as a real card", () => {
+  const stage = renderer(jsonSurface([choice("first")]));
+  const texts = ui => descendants(ui).filter(node => node.type === "Text")
+    .map(node => React.Children.toArray(node.props.children).join(""));
+  const real = stage.render();
+  assert.deepEqual(texts(stage.render({}, undefined, { preview: true })), texts(real));
+  assert.deepEqual(["보내기", "입력창에 담기"].map(label => action(real, label).disabled), [true, true]);
+});
+
+test("appends Other to each ChoicePicker and opens one multiline input only for that question", () => {
   const express = checked(expressBlock(`surface("choices")
 root = Column(children=["first", "last"])
 first = ChoicePicker(label="첫째", options=[{label: "선택", value: "yes"}], value=[])
@@ -174,7 +184,7 @@ last = ChoicePicker(label="둘째", options=[{label: "선택", value: "yes"}], v
       assert.equal(otherField(card), undefined);
     }
     other(choiceCard(stage, stage.render())).onPress();
-    assert.equal(otherField(choiceCard(stage, stage.render())).multiline, false);
+    assert.equal(otherField(choiceCard(stage, stage.render())).multiline, true);
     assert.equal(otherField(choiceCard(stage, stage.render(), 1)), undefined);
     assert.equal(fields(stage.render()).length, 0);
   }
@@ -191,13 +201,13 @@ test("Other replaces a single selection and can be combined with multiple select
     other(card()).onPress();
     assert.deepEqual(selected(card()), [multiple, true]);
     otherField(card()).onChangeText("앞, 선택\r\n뒤\n끝");
-    assert.equal(otherField(card()).value, "앞, 선택 뒤 끝");
+    assert.equal(otherField(card()).value, "앞, 선택\n뒤\n끝");
     action(stage.render(), "보내기").onPress();
-    assert.match(stage.sent[1].text, /앞, 선택 뒤 끝$/);
+    assert.match(stage.sent[1].text, /앞, 선택\n\t\t뒤\n\t\t끝$/);
     const restored = renderer(surface);
     const answered = () => choiceCard(restored, restored.render({ answered: true }, stage.sent[1].text));
     assert.deepEqual(selected(answered()), [multiple, true]);
-    assert.equal(otherField(answered()).value, "앞, 선택 뒤 끝");
+    assert.equal(otherField(answered()).value, "앞, 선택\n뒤\n끝");
     assert.equal(otherField(answered()).editable, false);
 
     if (!multiple) {
@@ -392,4 +402,394 @@ test("a later plain draft with identical questions cannot displace Other if any 
       assert.deepEqual(selected(choiceCard(freshPeer, plain, differentIndex)), [true, false]);
     });
   }
+});
+
+function keyEvent(extra = {}) {
+  const calls = { prevented: false, stopped: false };
+  return { nativeEvent: { key: "Enter", ...extra },
+    preventDefault() { calls.prevented = true; },
+    stopPropagation() { calls.stopped = true; }, calls };
+}
+
+test("Other wraps and grows up to six lines then scrolls, and shrinks after deletion", () => {
+  const stage = renderer(jsonSurface([choice("first")]));
+  const field = () => otherField(choiceCard(stage, stage.render()));
+  other(choiceCard(stage, stage.render())).onPress();
+  assert.equal(field().multiline, true);
+  assert.equal(field().style.height, 36);
+  assert.equal(field().style.lineHeight, 20);
+  assert.equal(field().blurOnSubmit, false);
+  for (const [contentHeight, height, scrolling] of [[76, 76, false], [220, 136, true], [36, 36, false]]) {
+    field().onContentSizeChange({ nativeEvent: { contentSize: { height: contentHeight } } });
+    assert.equal(field().style.height, height);
+    assert.equal(field().scrollEnabled, scrolling);
+  }
+});
+
+test("Other web textarea measures wrapped rows and can shrink from its previous fixed height", () => {
+  const stage = renderer(jsonSurface([{ ...choice("first"), displayStyle: "chips" }]));
+  const card = () => choiceCard(stage, stage.render());
+  other(card()).onPress();
+  const field = () => otherField(card());
+  const measure = (contentHeight, expectedHeight) => {
+    const props = field();
+    const input = { style: { height: props.style.height + "px" }, scrollTop: 10,
+      get scrollHeight() { return Math.max(contentHeight, parseInt(this.style.height) - 2); } };
+    props.ref.current = input;
+    props.onLayout();
+    assert.equal(field().style.height, expectedHeight);
+    assert.equal(input.style.height, props.style.height + "px");
+    assert.equal(input.scrollTop, 10);
+  };
+  measure(74, 76);
+  measure(240, 136);
+  measure(34, 36);
+});
+
+test("Other keyboard actions match buttons, including empty, Shift, IME and locked or disabled states", () => {
+  const stage = renderer(jsonSurface([choice("first"), choice("second")]));
+  const field = (flags = {}, text) => otherField(choiceCard(stage, stage.render(flags, text)));
+  other(choiceCard(stage, stage.render())).onPress();
+  options(choiceCard(stage, stage.render(), 1))[0].props.onPress();
+  const empty = keyEvent();
+  field().onKeyPress(empty);
+  assert.equal(empty.calls.prevented, true);
+  assert.equal(stage.sent.length, 0);
+  field().onChangeText("첫째\n둘째");
+  for (const extra of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { key: "a" }]) {
+    const event = keyEvent(extra);
+    field().onKeyPress(event);
+    assert.equal(event.calls.prevented, false);
+    assert.equal(stage.sent.length, 0);
+  }
+  for (const [kind, button, extra] of [["send", "보내기", {}], ["draft", "입력창에 담기", { ctrlKey: true }]]) {
+    const event = keyEvent(extra);
+    field().onKeyPress(event);
+    assert.deepEqual(event.calls, { prevented: true, stopped: true });
+    action(stage.render(), button).onPress();
+    assert.equal(stage.sent.at(-1).kind, kind);
+    assert.deepEqual(stage.sent.at(-1), stage.sent.at(-2));
+  }
+  const count = stage.sent.length;
+  for (const flags of [{ busy: true }, { available: false }, { pending: true }, { answered: true }]) {
+    const lockedField = field(flags, stage.sent[0].text);
+    for (const extra of [{}, { ctrlKey: true }]) lockedField.onKeyPress(keyEvent(extra));
+    assert.equal(stage.sent.length, count);
+  }
+});
+
+test("Other Enter checks all required questions before sending or drafting", () => {
+  const second = { ...choice("second"), value: { "@path": "/two" }, "@checks": [
+    { condition: { "@call": "required", args: { value: { "@path": "/two" } } }, message: "필수" },
+  ] };
+  const stage = renderer(jsonSurface([choice("first"), second]));
+  const card = () => choiceCard(stage, stage.render());
+  other(card()).onPress();
+  otherField(card()).onChangeText("답변");
+  for (const extra of [{}, { ctrlKey: true }]) {
+    otherField(card()).onKeyPress(keyEvent(extra));
+    assert.equal(stage.sent.length, 0);
+    assert.deepEqual([...tree(stage.render()).view.errors.values()], ["필수"]);
+  }
+});
+
+test("multiline Other retains blank lines and answer-like text in multiple rows and sent reply display", () => {
+  const surface = jsonSurface([choice("first"), choice("second")]);
+  const stage = renderer(surface);
+  const values = ["첫째\n\nsecond → 선택\n\t\t들여쓰기", "다음\n끝"];
+  for (const [index, text] of values.entries()) {
+    other(choiceCard(stage, stage.render(), index)).onPress();
+    otherField(choiceCard(stage, stage.render(), index)).onChangeText(text);
+  }
+  for (const button of ["보내기", "입력창에 담기"]) action(stage.render(), button).onPress();
+  assert.equal(stage.sent[0].text, stage.sent[1].text);
+  const fresh = renderer(surface);
+  const ui = fresh.render({ answered: true }, stage.sent[0].text);
+  for (const [index, text] of values.entries()) assert.equal(otherField(choiceCard(fresh, ui, index)).value, text);
+  const rows = values.map((text, index) => ({ label: ["first", "second"][index], answers: [], other: text }));
+  const layout = answer.replyLayout(rows, undefined, stage.sent[0].text);
+  const messageId = answer.replyMessageId("free-input", "nonce", layout);
+  const projected = transform.transformSentReply({ item: { type: "user_message", text: stage.sent[0].text, clientMessageId: messageId }, phase: "complete" });
+  assert.deepEqual(projected.items[0].data.rows.map(row => row.other), values.map(text => text.replace(/\t/g, " ")));
+});
+
+function shortcutStage(parts) {
+  const app = clientRenderer("client/render.tsx");
+  const surface = jsonSurface(parts);
+  const interaction = respond.createInteraction();
+  const sent = [];
+  const colors = { foreground: "fg", foregroundMuted: "muted" };
+  const show = (flags = {}, answerText) => app.render(app.SurfaceView, {
+    surface, surfaceId: "shortcuts", questionVersions: new Map(), colors, interaction,
+    readiness: { available: true, busy: false, answered: false, pending: false, ...flags },
+    lastHumanSeq: 1, epoch: "test", answerText, onAnswer: (kind, text) => sent.push({ kind, text }),
+  });
+  const field = id => renderedLabel(show(), id + " 기타 답변").props;
+  const pickOther = index => show().filter(node => node?.props?.accessibilityLabel === "기타")[index].props.onPress();
+  function expectHints(nodes, visible) {
+    for (const [label, hint] of [["보내기", "Enter"], ["입력창에 담기", "Ctrl+Enter"]]) {
+      const button = renderedAction(nodes, label);
+      const texts = descendants(button).filter(node => node.type === "Text");
+      assert.deepEqual(texts.map(node => node.props.children), button ? (visible ? [label, hint] : [label]) : []);
+      assert.equal(nodes.filter(node => node === hint).length, visible ? 1 : 0);
+      if (visible) {
+        assert.ok(texts[1].props.style.fontSize < (texts[0].props.style.fontSize ?? 14));
+        assert.equal(texts[1].props.style.color, colors.foregroundMuted);
+      }
+    }
+  }
+  return { show, field, pickOther, expectHints, sent, unmount: () => app.render(() => null) };
+}
+
+test("shortcut hints appear once inside their actions while any Other field with text is focused", () => {
+  const { show, field, pickOther, expectHints } = shortcutStage([choice("first"), { ...choice("second"), displayStyle: "chips" }]);
+  expectHints(show(), false);
+  pickOther(0);
+  pickOther(1);
+  field("first").onChangeText("첫째");
+  expectHints(show(), false);
+  field("first").onFocus();
+  expectHints(show(), true);
+  field("second").onFocus();
+  field("first").onBlur(); // A late blur from the old input must not clear the new focus.
+  expectHints(show(), false);
+  field("second").onChangeText("둘째");
+  expectHints(show(), true);
+  field("second").onChangeText(" \n\t");
+  expectHints(show(), false);
+  field("second").onChangeText("둘째 다시");
+  expectHints(show(), true);
+  field("second").onBlur();
+  expectHints(show(), false);
+  field("first").onFocus();
+  expectHints(show(), true);
+  pickOther(0); // Deselecting an Other removes the input even without a browser blur event.
+  expectHints(show(), false);
+  pickOther(0);
+  field("first").onChangeText("포커스 없음");
+  expectHints(show(), false);
+});
+
+test("shortcut hints disappear on action disable, lock and page changes, and do not reappear on return without focus", () => {
+  const { show, field, pickOther, expectHints, sent } = shortcutStage(["first", "second", "third", "fourth"].map(choice));
+  pickOther(0);
+  field("first").onFocus();
+  field("first").onChangeText("답변");
+  expectHints(show(), true);
+  for (const flags of [{ busy: true }, { available: false }, { pending: true }]) {
+    expectHints(show(flags), false);
+    assert.equal(renderedAction(show(flags), "보내기").props.disabled, true);
+  }
+  expectHints(show(), true);
+  field("first").onKeyPress(keyEvent());
+  assert.equal(sent.length, 1);
+  expectHints(show({ answered: true }, sent[0].text), false);
+  // Reopen the editable test surface, then move to another page without blur.
+  field("first").onFocus();
+  expectHints(show(), true);
+  renderedAction(show(), "다음").props.onPress();
+  expectHints(show(), false);
+  renderedAction(show(), "이전").props.onPress();
+  expectHints(show(), false);
+});
+
+test("hidden shortcut hints occupy no space and keep the ordinary action structure", () => {
+  const { show, field, pickOther, expectHints } = shortcutStage([choice("first")]);
+  const shape = nodes => ["보내기", "입력창에 담기"].map(label => {
+    const button = renderedAction(nodes, label);
+    return { style: button.props.style, children: React.Children.toArray(button.props.children)
+      .map(child => ({ type: child.type, style: child.props.style })) };
+  });
+  const ordinary = shape(show());
+  pickOther(0);
+  field("first").onFocus();
+  expectHints(show(), false);
+  assert.deepEqual(shape(show()), ordinary);
+  field("first").onChangeText("답변");
+  expectHints(show(), true);
+  assert.notDeepEqual(shape(show()), ordinary);
+  field("first").onBlur();
+  expectHints(show(), false);
+  const blurred = shape(show());
+  // Enabled opacity differs from the initial disabled actions; layout and children must not.
+  assert.deepEqual(blurred.map(item => ({ ...item, style: { ...item.style, opacity: 0.5 } })), ordinary);
+  field("first").onFocus();
+  field("first").onChangeText("");
+  assert.deepEqual(shape(show()), ordinary);
+});
+
+test("pressing a hinted action preserves Other focus until the existing onPress runs", () => {
+  for (const [label, kind] of [["보내기", "send"], ["입력창에 담기", "draft"]]) {
+    const { show, field, pickOther, expectHints, sent } = shortcutStage([choice("first")]);
+    pickOther(0);
+    field("first").onFocus();
+    field("first").onChangeText("답변");
+    expectHints(show(), true);
+    const button = renderedAction(show(), label).props;
+    assert.equal(typeof button.onMouseDown, "function");
+    let prevented = false;
+    button.onMouseDown({ button: 2, preventDefault() { prevented = true; } });
+    assert.equal(prevented, false);
+    button.onMouseDown({ button: 0, preventDefault() { prevented = true; } });
+    // Model the browser default focus transfer only if mousedown was not cancelled.
+    if (!prevented) field("first").onBlur();
+    assert.equal(prevented, true);
+    expectHints(show(), true);
+    assert.equal(sent.length, 0);
+    renderedAction(show(), label).props.onPress();
+    assert.deepEqual(sent, [{ kind, text: answer.composeAnswer([{ label: "first", answers: [], other: "답변" }], undefined, "shortcuts") }]);
+    field("first").onBlur();
+    expectHints(show(), false);
+    assert.equal(renderedAction(show(), label).props.onMouseDown, undefined);
+  }
+});
+
+test("blur from a different card or outside press defers only hint removal through pointer release and click", async t => {
+  const listeners = new Map();
+  const host = {
+    addEventListener(type, handler, capture) {
+      assert.equal(capture, true);
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(handler);
+    },
+    removeEventListener(type, handler, capture) {
+      assert.equal(capture, true);
+      listeners.get(type)?.delete(handler);
+    },
+    emit(type, event = {}) {
+      for (const handler of [...listeners.get(type) ?? []]) handler(event);
+    },
+    count() { return [...listeners.values()].reduce((sum, handlers) => sum + handlers.size, 0); },
+  };
+  const originalWindow = globalThis.window;
+  globalThis.window = host;
+  const upper = shortcutStage([choice("upper")]);
+  const lower = shortcutStage([choice("lower")]);
+  t.after(() => {
+    upper.unmount();
+    lower.unmount();
+    globalThis.window = originalWindow;
+  });
+  upper.pickOther(0);
+  upper.field("upper").onChangeText("첫째 카드");
+  upper.field("upper").onFocus();
+  upper.expectHints(upper.show(), true);
+  renderedAction(lower.show(), "선택").props.onPress();
+  const lowerButton = renderedAction(lower.show(), "보내기").props;
+  assert.equal(lowerButton.onMouseDown, undefined);
+  assert.ok(host.count() > 0);
+
+  host.emit("pointerdown", { pointerId: 1, buttons: 1 });
+  host.emit("blur", { target: {} }); // Captured descendant blur is not a window blur.
+  upper.field("upper").onBlur();
+  upper.expectHints(upper.show(), true);
+  assert.equal(renderedAction(upper.show(), "보내기").props.onMouseDown, undefined,
+    "holding layout does not pretend the Other is still focused");
+  host.emit("pointerup", { pointerId: 1, buttons: 0 });
+  upper.expectHints(upper.show(), true); // Keep the clicked target in place through the click.
+  lowerButton.onPress();
+  assert.deepEqual(lower.sent, [{ kind: "send", text: "lower → 선택" }]);
+  assert.equal(upper.sent.length, 0);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  upper.expectHints(upper.show(), false);
+  assert.equal(host.count(), 0);
+
+  // Ordinary focus transfer (such as Tab) must not hold the hint.
+  upper.field("upper").onFocus();
+  upper.expectHints(upper.show(), true);
+  upper.field("upper").onBlur();
+  upper.expectHints(upper.show(), false);
+  assert.equal(host.count(), 0);
+
+  // A press outside the card (e.g. a touch gesture) may be cancelled rather than clicked.
+  upper.field("upper").onFocus();
+  upper.expectHints(upper.show(), true);
+  host.emit("pointerdown", { pointerId: 2, buttons: 1 });
+  upper.field("upper").onBlur();
+  upper.expectHints(upper.show(), true);
+  host.emit("pointercancel", { pointerId: 2, buttons: 0 });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  upper.expectHints(upper.show(), false);
+  assert.equal(host.count(), 0);
+
+  // Recover when a release occurs outside the window, or the window loses focus.
+  for (const [type, event] of [["pointermove", { pointerId: 5, buttons: 0 }], ["blur", { target: host }]]) {
+    upper.field("upper").onFocus();
+    upper.expectHints(upper.show(), true);
+    host.emit("pointerdown", { pointerId: 5, buttons: 1 });
+    upper.field("upper").onBlur();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    upper.expectHints(upper.show(), true);
+    host.emit(type, event);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    upper.expectHints(upper.show(), false);
+    assert.equal(host.count(), 0);
+  }
+
+  // Only losing focus may be deferred, never loss of the actual shortcut eligibility.
+  for (const blurred of [false, true]) {
+    for (const flags of [{ busy: true }, { available: false }, { pending: true }, { answered: true }]) {
+      upper.field("upper").onFocus();
+      upper.expectHints(upper.show(), true);
+      host.emit("pointerdown", { pointerId: 6, buttons: 1 });
+      if (blurred) upper.field("upper").onBlur();
+      upper.expectHints(upper.show(), true);
+      const invalid = upper.show(flags);
+      upper.expectHints(invalid, false);
+      if (!flags.answered) {
+        for (const label of ["보내기", "입력창에 담기"]) assert.equal(renderedAction(invalid, label).props.disabled, true);
+        const input = renderedLabel(invalid, "upper 기타 답변").props;
+        input.onKeyPress(keyEvent());
+        input.onKeyPress(keyEvent({ ctrlKey: true }));
+        assert.equal(upper.sent.length, 0);
+      }
+      assert.equal(host.count(), 0, "invalid eligibility cancels the hold");
+      upper.expectHints(upper.show(), !blurred);
+      upper.field("upper").onBlur();
+      upper.expectHints(upper.show(), false);
+      host.emit("pointerup", { pointerId: 6, buttons: 0 });
+    }
+  }
+
+  // Another answered Other must not keep the hint alive when the last focused one is cleared.
+  const multiple = shortcutStage([choice("first"), choice("second")]);
+  t.after(() => multiple.unmount());
+  multiple.pickOther(0);
+  multiple.pickOther(1);
+  multiple.field("second").onChangeText("다른 답변");
+  for (const blurred of [false, true]) {
+    multiple.field("first").onChangeText("첫 답변");
+    multiple.field("first").onFocus();
+    multiple.expectHints(multiple.show(), true);
+    host.emit("pointerdown", { pointerId: 7, buttons: 1 });
+    if (blurred) multiple.field("first").onBlur();
+    multiple.expectHints(multiple.show(), true);
+    multiple.field("first").onChangeText(blurred ? " \n\t" : "");
+    const cleared = multiple.show();
+    multiple.expectHints(cleared, false);
+    assert.equal(renderedAction(cleared, "보내기").props.disabled, false, "the other question still has an answer");
+    const input = renderedLabel(cleared, "first 기타 답변").props;
+    input.onKeyPress(keyEvent());
+    input.onKeyPress(keyEvent({ ctrlKey: true }));
+    assert.equal(multiple.sent.length, 0);
+    assert.equal(host.count(), 0);
+    multiple.field("first").onChangeText("새 답변");
+    multiple.expectHints(multiple.show(), !blurred);
+    multiple.field("first").onBlur();
+    multiple.expectHints(multiple.show(), false);
+    host.emit("pointerup", { pointerId: 7, buttons: 0 });
+  }
+  // Multiple pointers must not release each other's hold; unmount cleans up pending listeners/timer.
+  upper.field("upper").onFocus();
+  upper.expectHints(upper.show(), true);
+  host.emit("pointerdown", { pointerId: 3, buttons: 1 });
+  host.emit("pointerdown", { pointerId: 4, buttons: 1 });
+  upper.field("upper").onBlur();
+  host.emit("pointerup", { pointerId: 3, buttons: 0 });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  upper.expectHints(upper.show(), true);
+  host.emit("pointerup", { pointerId: 4, buttons: 0 });
+  upper.unmount();
+  assert.equal(host.count(), 0);
+  await new Promise(resolve => setTimeout(resolve, 0));
 });

@@ -39,20 +39,17 @@ test("requires a declared surface and retains explicit main through create, upda
   assert.match(validate(expressSamples.multiple).errors[0].reason, /같은 UI 식별자/);
 });
 
-test("rejects mixing display-only and interactive components in both formats, on create and update", () => {
+test("accepts mixing display-only and interactive components in both formats, on create and update", () => {
   for (const { create: source, update, previous } of displayMixSamples()) {
-    assert.match(validate(source).errors[0].reason, /같은 UI에 둘 수 없다/);
-    const generated = compileExpressBlock(source);
-    const json = validateBlock(block(generated), new Map()).errors[0];
-    assert.equal(json.path, "$[0].createSurface.components[2].component");
-    assert.deepEqual(validate(source).errors, [{ ...json, path: "display.component" }]);
+    const express = validate(source);
+    assert.equal(express.kind, "create");
+    assert.deepEqual(validateBlock(block(compileExpressBlock(source)), new Map()), express);
     const base = validate(previous);
     assert.equal(base.kind, "create");
     const known = new Map([["main", base.surface]]);
-    assert.match(validate(update, known).errors[0].reason, /같은 UI에 둘 수 없다/);
-    const jsonUpdate = validateBlock(block(compileExpressBlock(update)), known).errors[0];
-    assert.equal(jsonUpdate.path, "$[0].updateComponents.components[0].component");
-    assert.deepEqual(validate(update, known).errors, [{ ...jsonUpdate, path: "display.component" }]);
+    const changed = validate(update, known);
+    assert.equal(changed.kind, "update");
+    assert.deepEqual(validateBlock(block(compileExpressBlock(update)), known), changed);
   }
 });
 

@@ -10,6 +10,7 @@ export const buttonPrefix = "버튼" + answerArrow;
 export const otherLabel = "기타";
 // Authored labels serialized by the renderer contain no tabs.
 const otherPrefix = `\t${otherLabel} `;
+const otherContinuation = "\t\t";
 const replyIdPrefix = "agent-ui.reply:";
 
 const length = z.int().nonnegative();
@@ -48,7 +49,7 @@ export function composeAnswer(rows: readonly AnswerRow[], button?: string, surfa
   const lines = rows.map((row, index) => {
     if ("heading" in row) return row.heading;
     const selected = row.answers.join(answerSeparator);
-    const other = row.other ? otherPrefix + JSON.stringify([surfaceId, index + 1]) + "\t" + row.other : "";
+    const other = row.other ? otherPrefix + JSON.stringify([surfaceId, index + 1]) + "\t" + row.other.replace(/\n/g, "\n" + otherContinuation) : "";
     const answer = other ? selected + (row.answers.length ? answerSeparator : "") + other :
       row.answers.length ? selected : unselected;
     return row.label + answerArrow + answer;
@@ -73,4 +74,19 @@ export function readOtherAnswer(line: string) {
   } catch {
     return;
   }
+}
+
+// Indented continuation lines belong to the preceding scoped Other, not another answer row.
+export function splitAnswerLines(text: string) {
+  const lines: string[] = [];
+  let continuing = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (continuing && line.startsWith(otherContinuation)) {
+      lines[lines.length - 1] += "\n" + line.slice(otherContinuation.length);
+    } else {
+      lines.push(line);
+      continuing = !!readOtherAnswer(line);
+    }
+  }
+  return lines;
 }

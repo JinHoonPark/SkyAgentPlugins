@@ -134,7 +134,15 @@ const digestSender = { from: requiredText, where: requiredText.optional(), url: 
 const component = z.discriminatedUnion("component", [
   z.strictObject({ ...layout, component: z.literal("Column") }),
   z.strictObject({ ...layout, component: z.literal("Row") }),
-  z.strictObject({ ...base, component: z.literal("Card"), child: z.string() }),
+  z.strictObject({ ...base, ...checks, component: z.literal("Card"), child: z.string(),
+    value: binding.refine(value => value["@path"].startsWith("/") && value["@path"].length > 1).optional(),
+    option: z.string().trim().min(1).optional(), label: z.string().trim().min(1).optional(),
+  }).superRefine((part, ctx) => {
+    if (!part.value && part.option === undefined && part.label === undefined && !part["@checks"]) return;
+    for (const field of ["value", "option", "label"] as const) {
+      if (part[field] === undefined) ctx.addIssue({ code: "custom", path: [field], message: "선택 카드에는 value, option, label이 모두 필요하다." });
+    }
+  }),
   z.strictObject({ ...base, component: z.literal("Text"), text: string, variant: z.enum(["body", "caption"]).optional() }),
   z.strictObject({ ...base, component: z.literal("Divider"), axis: z.enum(["horizontal", "vertical"]).optional() }),
   z.strictObject({ ...base, ...checks, component: z.literal("Button"), child: z.string(),
@@ -186,7 +194,7 @@ const component = z.discriminatedUnion("component", [
     });
   }),
   z.strictObject({ ...base, component: z.literal("ResultStatusList"), title: string.optional(), items: z.array(z.strictObject({
-    label: requiredText, status: requiredText, kind: statusKind,
+    label: requiredText, status: requiredText, kind: statusKind, detail: requiredText.optional(),
   })).min(1) }),
   z.strictObject({ ...base, component: z.literal("Diagram"), source: requiredText, title: string.optional() }),
   z.strictObject({ ...base, component: z.literal("Chart"), type: z.enum(["bar", "line"]), title: requiredText,
@@ -253,7 +261,8 @@ export function choiceHint(part: ChoicePicker, value: string) {
 export type Surface = { components: Component[]; data: Json; catalogId?: typeof agentUiCatalogId };
 
 export function isQuestion(part: Component) {
-  return part.component === "ChoicePicker" || part.component === "ApprovalCard" || part.component === "VerdictList";
+  return part.component === "ChoicePicker" || part.component === "ApprovalCard" || part.component === "VerdictList" ||
+    (part.component === "Card" && part.value !== undefined);
 }
 
 export function pathParts(path: string): string[] {

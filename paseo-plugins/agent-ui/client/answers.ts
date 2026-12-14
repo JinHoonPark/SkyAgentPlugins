@@ -1,8 +1,8 @@
 import type { Json, VerdictList } from "../shared/a2ui.ts";
-import { answerArrow, answerSeparator, buttonPrefix, readOtherAnswer, unselected, type AnswerRow } from "../shared/answer.ts";
+import { answerArrow, answerSeparator, buttonPrefix, readOtherAnswer, splitAnswerLines, unselected, type AnswerRow } from "../shared/answer.ts";
 import { display } from "./functions.ts";
 import { approvalOptions, approvalValue, inputValue, isInput, otherValue, setApproval, setInput, setVerdict, verdictValues, type Edits, type InputNode } from "./input-state.ts";
-import { walkTree, type SurfaceNode } from "../shared/surface-tree.ts";
+import { answerNodes, walkTree, type SurfaceNode } from "../shared/surface-tree.ts";
 
 function oneLine(text: string) {
   return text.replace(/\s+/g, " ").trim();
@@ -16,7 +16,7 @@ export function collectAnswers(root: SurfaceNode, data: Json, edits: Edits) {
   let total = 0;
   let selected = 0;
   let hasAnswer = false;
-  for (const node of walkTree(root)) {
+  for (const node of answerNodes(root)) {
     if (node.part.component === "ApprovalCard") {
       const choice = approvalValue(edits, node);
       total++;
@@ -212,7 +212,7 @@ function matchesPlainBlock(root: SurfaceNode, data: Json, edits: Edits, rows: re
     const row = rows[index];
     return rowAnswer(row, lines[start + index++]);
   }
-  for (const node of walkTree(root)) {
+  for (const node of answerNodes(root)) {
     const { part, scope } = node;
     if (part.component === "ApprovalCard") {
       const answer = read();
@@ -240,7 +240,7 @@ function matchesPlainBlock(root: SurfaceNode, data: Json, edits: Edits, rows: re
 export function restoreAnswers(root: SurfaceNode, data: Json, edits: Edits, message: string, surfaceId = ""): Edits {
   const { rows } = collectAnswers(root, data, edits);
   if (!rows.length) return edits;
-  const lines = message.split(/\r?\n/);
+  const lines = splitAnswerLines(message);
   const otherAnswers = lines.map(readOtherAnswer);
   const startsBlock = (start: number) => start === 0 || (start > 0 && !lines[start - 1].trim());
   const matchesScope = (start: number) => otherAnswers.slice(start, start + rows.length).every((other, index) =>
@@ -289,7 +289,7 @@ export function restoreAnswers(root: SurfaceNode, data: Json, edits: Edits, mess
     return rowAnswer(row, lines[start + index++]);
   }
 
-  for (const node of walkTree(root)) {
+  for (const node of answerNodes(root)) {
     const { part, scope } = node;
     if (part.component === "ApprovalCard") {
       const answer = readAnswer();
@@ -319,6 +319,7 @@ export function restoreAnswers(root: SurfaceNode, data: Json, edits: Edits, mess
       const local = edits.get(node.key);
       if (answer === undefined) continue;
       let otherText: string | undefined;
+      if (other && node.cardChoice) continue;
       if (other && part.component === "ChoicePicker") {
         if (other.surfaceId !== surfaceId || other.row !== rowNumber) continue;
         if (!("label" in row)) continue;

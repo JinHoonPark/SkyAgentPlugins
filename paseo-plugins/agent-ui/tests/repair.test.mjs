@@ -7,6 +7,7 @@ import { blockDisplay } from "../client/transform.ts";
 import { repairDisplay, repairMarker, repairMetadata, repairTargets } from "../shared/repair-state.ts";
 import { replayTimeline } from "../shared/timeline.ts";
 import { makeRepairHandler } from "../server/repair.ts";
+import contribute from "../index.server.ts";
 import { formatBlockError } from "../shared/validate.ts";
 import { expressFence, expressSamples } from "./fixtures/express.mjs";
 
@@ -40,6 +41,38 @@ function decisions(agent) {
   return history.answers.flatMap(answer => answer.blocks.filter(block => block.result.kind === "error")
     .map(block => repairDisplay(history, answer, block, agent.metadata[repairMetadata] ?? {})));
 }
+
+test("turn-ended hook skips Playground agents but still repairs ordinary agents", async () => {
+  let turnEnded;
+  const cleanup = contribute({
+    registerSettings: () => ({}),
+    handle() {}, addHook() { return () => {}; },
+    on(name, handler) {
+      assert.equal(name, "agent.turn_ended");
+      turnEnded = handler;
+      return () => {};
+    },
+  });
+  try {
+    for (const [metadata, shouldRepair] of [
+      [{ "agent-ui.playground": true }, false],
+      [{ "agent-ui.playground": false }, true],
+      [{}, true],
+    ]) {
+      const agent = harness(base(expressFence(expressSamples.unknownProperty)));
+      let refs = 0;
+      await turnEnded({
+        agent: { id: agent.id, metadata, background: true },
+        turnId: "original", outcome: { kind: "completed" },
+      }, { paseo: { agents: { ref(id) { refs++; assert.equal(id, agent.id); return agent; } } } });
+      assert.equal(refs, Number(shouldRepair));
+      assert.equal(agent.sends.length, Number(shouldRepair));
+      if (shouldRepair) assert.ok(agent.sends[0].message.startsWith(repairMarker + " "));
+    }
+  } finally {
+    cleanup();
+  }
+});
 
 test("bundles one or two block errors by original answer and never repeats a request", async () => {
   for (const source of [bad, bad + bad2]) {

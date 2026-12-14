@@ -243,6 +243,66 @@ test("locks rapid actions while working and waiting, preserves edits after a def
   assert.equal(actionDisabled({ ...flags, answered: true }, state.snapshot(), 4), true);
 });
 
+// Mirrors the DaemonRpcError created by Paseo's client from rpc_error.payload.
+function replyRpcError(userMessage, code = "handler_error", requestType = "plugin.rpc.invoke.request") {
+  return Object.assign(new Error(`${userMessage} requestType=${requestType} code=${code}`), {
+    name: "DaemonRpcError", userMessage, code, requestType, requestId: "request",
+  });
+}
+
+test("allows retry after a definite rejection before the plugin reply handler runs", async () => {
+  const flags = { available: true, busy: false, answered: false, pending: false };
+  const request = { agentId: "origin-agent", surfaceId: "surface", originKey: "origin", version: "latest", text: "질문 → 답" };
+  const errors = [
+    replyRpcError("Request failed: Plugin is not available: agent-ui-dev"),
+    replyRpcError("Request failed: Plugin agent-ui does not contribute RPC send-reply"),
+    replyRpcError("Request failed: Plugin agent-ui has no server entry"),
+    replyRpcError("Request failed: Plugin service is unavailable"),
+    replyRpcError("Session is not authorized for plugin.rpc.invoke.request", "access_denied"),
+    ...["Transport not connected", "Connection lost before message could be sent"].map(message =>
+      Object.assign(new Error(message), { name: "DaemonConnectionError", code: "DAEMON_CONNECTION_LOST" })),
+  ];
+  for (const error of errors) {
+    const state = createInteraction();
+    state.edits.set("field", { version: "field", value: ["answer"] });
+    await state.send(async () => { throw error; }, request, 3, "epoch");
+    assert.deepEqual(state.snapshot(), { kind: "idle", message: "응답을 보내지 못했습니다. 다시 시도해 주세요." }, error.message);
+    assert.equal(actionDisabled(flags, state.snapshot(), 3, "epoch"), false);
+    assert.deepEqual(state.edits.get("field").value, ["answer"]);
+    await state.send(async () => "sent", request, 3, "epoch");
+    assert.deepEqual(state.snapshot(), { kind: "waiting", after: 3, epoch: "epoch" });
+  }
+});
+
+test("still waits when a reply RPC exception does not prove non-delivery", async () => {
+  const flags = { available: true, busy: false, answered: false, pending: false };
+  const request = { agentId: "origin-agent", surfaceId: "surface", originKey: "origin", version: "latest", text: "질문 → 답" };
+  const errors = [
+    new Error("Request failed: Plugin is not available: agent-ui-dev"),
+    replyRpcError("Request failed: Plugin is not available: agent-ui-dev", "handler_error", "plugin.rpc.subscribe.request"),
+    replyRpcError("Request failed: Plugin agent-ui does not contribute RPC another-method"),
+    replyRpcError("Request failed: Plugin process exited: agent-ui"),
+    Object.assign(new Error("No response to plugin.rpc.invoke.request after 60000ms"), {
+      name: "DaemonConnectionError", code: "DAEMON_REQUEST_TIMEOUT",
+    }),
+    Object.assign(new Error("Connection lost"), {
+      name: "DaemonConnectionError", code: "DAEMON_CONNECTION_LOST", outcome: "unknown",
+    }),
+    Object.assign(new Error("Transport not connected"), {
+      name: "DaemonConnectionError", code: "DAEMON_CONNECTION_LOST", outcome: "unknown",
+    }),
+  ];
+  for (const error of errors) {
+    const state = createInteraction();
+    await state.send(async () => { throw error; }, request, 3, "epoch");
+    assert.deepEqual(state.snapshot(), {
+      kind: "waiting", after: 3, epoch: "epoch", message: "응답 접수 여부를 확인 중입니다.",
+    }, error.message);
+    assert.equal(actionDisabled(flags, state.snapshot(), 3, "epoch"), true);
+    assert.equal(actionDisabled(flags, state.snapshot(), 4, "epoch"), false);
+  }
+});
+
 test("sizes short and long Korean table columns independently and bounds wrapping", () => {
   const widths = tableColumnWidths([["기준", "짧음", "여러 글자가 들어간 한국어 헤더"],
     ["길이", "예", "잘리지 않도록 아주 긴 설명입니다. ".repeat(35)]]);

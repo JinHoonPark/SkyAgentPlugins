@@ -2,6 +2,7 @@ import type { z } from "zod";
 import { childIds, isQuestion, messageNames, messageSchemas, pathParts, unsupportedFunctionIssues, agentUiCatalogId, agentUiComponentNames, type Component, type Json, type Surface } from "./a2ui.ts";
 import { evaluateExpression, readValue, resolvePath, TemplateEvaluationError, type Scope } from "./evaluate.ts";
 import type { AnswerBlock } from "./segment.ts";
+import { surfaceTree, walkTree } from "./surface-tree.ts";
 import { parseFlowchart } from "./flowchart.ts";
 import { expressCatalog } from "./express-catalog.ts";
 import { Catalog, ExpressCompiler, ExpressSyntaxError, ExpressValidationError } from "./vendor/a2ui-express.js";
@@ -69,8 +70,12 @@ class ExpressBlockRuleError extends Error {
 }
 
 class BlockCompiler extends ExpressCompiler {
+  buildSourceUnits(...args: Parameters<ExpressCompiler["buildUnits"]>) {
+    return super.buildUnits(...args);
+  }
+
   override buildUnits(...args: Parameters<ExpressCompiler["buildUnits"]>) {
-    const units = super.buildUnits(...args);
+    const units = this.buildSourceUnits(...args);
     const ids = new Set<string>();
     for (const unit of units) {
       if ((unit.kind === "scope" && !unit.scope.hasSurfaceDirective) || (unit.kind === "call" && !unit.scope)) {
@@ -163,6 +168,26 @@ function readCompilation(body: string): Compilation {
   compiledBlocks.set(body, { compilation, sourceBytes });
   cachedSourceBytes += sourceBytes;
   return compilation;
+}
+
+export function isSingleExpressCreation(body: string): boolean | undefined {
+  const compilation = readCompilation(body);
+  if ("messages" in compilation) {
+    const [message] = compilation.messages;
+    return compilation.messages.length === 1 && "createSurface" in message;
+  }
+
+  // Compilation can fail before emitting messages. Inspect the parsed units
+  // so an invalid creation cannot hide an additional declaration or operation.
+  try {
+    const statements = compiler.parseStatements(body, true);
+    const units = compiler.buildSourceUnits(statements, "default_surface", [1, 0]);
+    const [unit] = units;
+    return units.length === 1 && unit.kind === "scope" && unit.scope.hasSurfaceDirective && !unit.scope.update;
+  } catch {
+    // If the structure cannot be read, keep the validator's diagnostics.
+    return undefined;
+  }
 }
 
 export function compileExpressBlock(body: string) {
@@ -284,9 +309,10 @@ function templateFields(part: Component) {
       break;
     case "ResultStatusList":
       check(part.title, "title");
-      part.items.forEach(({ label, status }, i) => {
+      part.items.forEach(({ label, status, detail }, i) => {
         required(label, ["items", i, "label"]);
         required(status, ["items", i, "status"]);
+        if (detail !== undefined) required(detail, ["items", i, "detail"]);
       });
       break;
     case "Diagram":
@@ -341,8 +367,6 @@ function isInteractive(part: Component) {
 
 function inspectTemplates(surface: Surface, report: (id: string, path: (string | number)[], reason: string) => void) {
   const fieldsById = new Map<string, ReturnType<typeof templateFields>>();
-  let displayOnly: { id: string; component: string } | undefined;
-  let interactive: string | undefined;
   for (const part of surface.components) {
     const fields = templateFields(part);
     if (fields.length) fieldsById.set(part.id, fields);
@@ -358,11 +382,6 @@ function inspectTemplates(surface: Surface, report: (id: string, path: (string |
     const key = JSON.stringify([id, scope]);
     if (!part || visited.has(key)) continue;
     visited.add(key);
-    const { component } = part;
-    if (component === "ResultStatusList" || component === "Chart" || component === "StatTiles" || component === "Steps") {
-      displayOnly ??= { id, component };
-    }
-    if (isInteractive(part)) interactive ??= id;
     for (const { value, path, kind } of fieldsById.get(id) ?? []) {
       try {
         const evaluated = evaluateExpression(value, surface.data, scope);
@@ -392,7 +411,6 @@ function inspectTemplates(surface: Surface, report: (id: string, path: (string |
       for (const child of childIds(part).slice().reverse()) pending.push({ id: child, scope });
     }
   }
-  if (displayOnly && interactive) return { displayOnly, interactive };
 }
 
 export function validateBlock(block: AnswerBlock, known: ReadonlyMap<string, Surface | null>,
@@ -441,19 +459,37 @@ export function validateBlock(block: AnswerBlock, known: ReadonlyMap<string, Sur
   };
 
   const checkTemplates = (candidate: Surface, locate: (id: string, path: (string | number)[]) => string) => {
+    if (candidate.components.some(part => part.component === "Card" && part.value)) {
+      const root = surfaceTree(candidate);
+      if (root) for (const node of walkTree(root)) {
+        const group = node.cardGroup;
+        if (!group || group.input.key !== node.key) continue;
+        const seen = new Set<string>();
+        for (const member of group.members) {
+          const part = member.part;
+          if (part.component !== "Card") continue;
+          if (seen.has(part.option!)) error(locate(part.id, ["option"]), "같은 선택 카드 그룹의 option 값이 중복된다.");
+          seen.add(part.option!);
+          if (part.label !== group.input.part.label) error(locate(part.id, ["label"]), "같은 선택 카드 그룹의 label은 같아야 한다.");
+        }
+        const value = evaluateExpression(group.input.part.value, candidate.data, node.scope);
+        if (value !== undefined && (!Array.isArray(value) || value.length > 1 ||
+          value.some(item => typeof item !== "string" || !seen.has(item)))) {
+          error(locate(node.part.id, ["value"]), "선택 카드 value에는 빈 목록 또는 그룹의 option 하나만 필요하다.");
+        }
+      }
+    }
     const digest = candidate.components.find(part => part.component === "MessageDigest");
     const digestControl = digest && candidate.components.find(isInteractive);
-    const conflict = digest && digestControl ? { displayOnly: digest, interactive: digestControl.id } :
+    if (!(digest && digestControl)) {
       inspectTemplates(candidate, (id, path, reason) => {
         const location = locate(id, path);
         if (!errors.some(issue => issue.path === location && issue.reason === reason)) error(location, reason);
       });
-    if (conflict) {
-      const { displayOnly, interactive } = conflict;
-      const paths = [displayOnly.id, interactive].map(id => locate(id, ["component"]));
-      const subject = displayOnly.component === "MessageDigest" ? "받은 메시지·알림 묶음" :
-        displayOnly.component === "ResultStatusList" ? "결과·상태 목록" : "표시 전용 부품(" + displayOnly.component + ")";
-      error(paths.find(path => path.endsWith(".component")) ?? paths[0], subject + "과 버튼 또는 질문·입력 부품을 같은 UI에 둘 수 없다.");
+    }
+    if (digest && digestControl) {
+      const paths = [digest.id, digestControl.id].map(id => locate(id, ["component"]));
+      error(paths.find(path => path.endsWith(".component")) ?? paths[0], "받은 메시지·알림 묶음과 버튼 또는 질문·입력 부품을 같은 UI에 둘 수 없다.");
     } else if (digest && (digest.id !== "root" || candidate.components.length !== 1)) {
       error(locate(digest.id, ["component"]), "받은 메시지·알림 묶음은 UI의 유일한 root 부품이어야 한다.");
     }

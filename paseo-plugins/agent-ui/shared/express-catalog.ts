@@ -33,7 +33,7 @@ const layout = component({
 const components = {
   Column: layout,
   Row: layout,
-  Card: component({ child: stringLiteral }, ["child"]),
+  Card: component({ child: stringLiteral }, ["child"], { value: dynamic(), option: stringLiteral, label: stringLiteral, checks }),
   Text: component({ text, variant: enumeration("body", "caption") }, ["text"]),
   Divider: component({ axis: enumeration("horizontal", "vertical") }, []),
   Button: component({
@@ -64,7 +64,9 @@ const components = {
   ComparisonTable: component({
     targets: array(text), rows: array(object({ criterion: text, cells: array(text) })),
   }, ["targets", "rows"]),
-  ResultStatusList: component({ items: array(object({ label: text, status: text, kind })) }, ["items"], { title: text }),
+  ResultStatusList: component({
+    items: array(object({ label: text, status: text, kind, detail: text }, ["label", "status", "kind"])),
+  }, ["items"], { title: text }),
   Diagram: component({ source: text }, ["source"], { title: text }),
   Chart: component({
     type: enumeration("bar", "line"), title: text,

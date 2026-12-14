@@ -49,7 +49,9 @@ export function applyQuestionChanges(previous: ReadonlyMap<string, string> | und
       for (const node of walkTree(root)) {
         if (!isQuestion(node.part) && node.part.component !== "CheckBox") continue;
         const old = versions.get(node.key);
-        next.set(node.key, old && !affected(node) ? old : blockKey);
+        // A selectable card's content is part of the choice the user saw.
+        const changed = node.cardGroup ? [...walkTree(node)].some(affected) : affected(node);
+        next.set(node.key, old && !changed ? old : blockKey);
       }
     }
     versions = next;

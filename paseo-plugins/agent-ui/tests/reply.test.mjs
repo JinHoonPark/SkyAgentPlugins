@@ -46,7 +46,7 @@ test("the reply RPC accepts only the scoped fields and uses its host agent", asy
   let call;
   const close = contribute({
     addHook: () => () => {}, on: () => () => {}, registerSettings: () => ({ read: async () => ({ status: "invalid" }) }),
-    handle(contract, handler) { assert.equal(contract, sendReply); call = handler; },
+    handle(contract, handler) { if (contract === sendReply) call = handler; },
   });
   const text = request(original).text;
   const input = { ...request(original), display: replyLayout([{ label: "고를까요?", answers: ["안"] }], undefined, text) };

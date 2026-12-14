@@ -17,6 +17,27 @@ export function actionDisabled(flags: { available: boolean; busy: boolean; answe
   return !flags.available || flags.busy || flags.answered || flags.pending || responsePending(state, lastHumanSeq, epoch);
 }
 
+function replyNotDelivered(error: unknown) {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  // Paseo's sendWhenConnected/flushPendingSendQueue reject these before sending.
+  if (error.name === "DaemonConnectionError") {
+    return error.code === "DAEMON_CONNECTION_LOST" &&
+      (!("outcome" in error) || error.outcome === undefined) &&
+      (error.message === "Transport not connected" || error.message === "Connection lost before message could be sent");
+  }
+  // Paseo 0.19.3 wraps pre-dispatch rejections in DaemonRpcError; handler_error alone is ambiguous.
+  if (error.name !== "DaemonRpcError" || !("requestType" in error) ||
+      error.requestType !== "plugin.rpc.invoke.request" || !("userMessage" in error) ||
+      typeof error.userMessage !== "string") return false;
+  if (error.code === "access_denied") {
+    return error.userMessage === "Session is not authorized for plugin.rpc.invoke.request";
+  }
+  return error.code === "handler_error" && (
+    error.userMessage === "Request failed: Plugin service is unavailable" ||
+    /^Request failed: Plugin is not available: [a-z][a-z0-9-]*$/.test(error.userMessage) ||
+    /^Request failed: Plugin [a-z][a-z0-9-]* (?:has no server entry|does not contribute RPC send-reply)$/.test(error.userMessage));
+}
+
 export function createInteraction() {
   const edits: Edits = new Map();
   const listeners = new Set<() => void>();
@@ -44,7 +65,7 @@ export function createInteraction() {
       if (state.kind === "working") return;
       publish({ kind: "working" });
       let result: RpcOutput<typeof sendReply>;
-      try { result = await reply(request); } catch { result = "unknown"; }
+      try { result = await reply(request); } catch (error) { result = replyNotDelivered(error) ? "failed" : "unknown"; }
       switch (result) {
         case "sent":
         case "answered":
