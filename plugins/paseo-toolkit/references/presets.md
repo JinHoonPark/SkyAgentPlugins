@@ -178,7 +178,7 @@ provider의 모델은 조회된 ID와 설명을 보여주되 별도 등급 질�
 | `debug` | 디버깅 | `codex/gpt-6.2-sol [high]` | `codex/gpt-6.2-sol [high]` | 상급 | 파일 작성 | bug / sky |
 | `ui-design` | UI 디자인 | `claude/claude-opus-5-5 [high]` | `claude/claude-opus-5-5 [high]` | 상급 | 파일 작성 | palette / orange |
 | `review` | 리뷰·검증 | `codex/gpt-6.2-sol [high]` | `codex/gpt-6.2-sol [high]` | 상급 | 읽기·확인 | eye / sky |
-| `advisor` | 자문 - Codex | `codex/gpt-6.2-astra [medium]` | `codex/gpt-6.2-astra [medium]` (등급 해석도 Codex 전용) | 최상급 | 파일 작성 | brain / sky |
+| `advisor` | 자문 - Codex | `codex/gpt-6.3-astra [medium]` | `codex/gpt-6.3-astra [medium]` (등급 해석도 Codex 전용) | 최상급 | 파일 작성 | brain / sky |
 
 `icon`과 `color`는 표시 전용이라 라우팅에 영향을 주지 않는다. `icon`은 위의 키를 그대로
 쓰고, `color`는 사용자 지정값·프리셋 색·`none` 순으로 정해 최종 설정 승인에 포함하는 값이다. 선택 가정은 완료 보고에 적는다.
